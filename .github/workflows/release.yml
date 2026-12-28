@@ -13,8 +13,8 @@ jobs:
       - run: uv venv --python 3.12 helper/.venv
       - run: uv pip install --python helper/.venv sounddevice numpy pystray pillow pyinstaller
       - run: |
-          helper/.venv/Scripts/python -m PyInstaller --onefile --windowed --name KikitaWoWVoice --clean --noconfirm --collect-all sounddevice --add-data "helper/bundle/voice.exe;." --add-data "helper/bundle/words.txt;." --add-data "helper/bundle/fixes.txt;." helper/app.py
-        working-directory: .
+          .venv/Scripts/python -m PyInstaller --onefile --windowed --name KikitaWoWVoice --clean --noconfirm --collect-all sounddevice --add-data "bundle/voice.exe;." --add-data "bundle/words.txt;." --add-data "bundle/fixes.txt;." app.py
+        working-directory: helper
       - name: Package
         shell: pwsh
         run: |
