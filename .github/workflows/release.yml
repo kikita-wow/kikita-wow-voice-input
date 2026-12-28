@@ -1,8 +1,10 @@
-name: release
+name: build
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+  pull_request:
 
 permissions:
   contents: write
@@ -10,24 +12,24 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv venv --python 3.12 helper/.venv
-      - run: uv pip install --python helper/.venv sounddevice numpy pystray pillow pyinstaller
-      - run: |
-          .venv/Scripts/python -m PyInstaller --onefile --windowed --name KikitaWoWVoice --clean --noconfirm --collect-all sounddevice --add-data "bundle/voice.exe;." --add-data "bundle/words.txt;." --add-data "bundle/fixes.txt;." app.py
-        working-directory: helper
-      - name: Package
+      - name: Версия в теге, программе и аддоне одна и та же
         shell: pwsh
         run: |
-          $tag = $env:GITHUB_REF_NAME
-          $zip = "KikitaWoWVoice-$($tag.TrimStart('v')).zip"
-          Compress-Archive -Path helper/dist/KikitaWoWVoice.exe, addon/KikitaWoWVoice -DestinationPath $zip
-          Get-FileHash $zip
-      - uses: softprops/action-gh-release@v2
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $toc = (Select-String -Path addon/KikitaWoWVoice/KikitaWoWVoice.toc -Pattern '^## Version: (.+)').Matches[0].Groups[1].Value.Trim()
+          if ($cargo -ne $toc) { throw "Cargo.toml $cargo, аддон $toc" }
+          if ($env:GITHUB_REF -like 'refs/tags/*' -and $env:GITHUB_REF_NAME -ne "v$cargo") { throw "тег $env:GITHUB_REF_NAME, версия $cargo" }
+      - run: uv run --no-project --with lupa python tests/addon_test.py
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
         with:
-          files: KikitaWoWVoice-*.zip
+          files: target/release/KikitaWoWVoice.exe
           body: |
-            Моделька `model-en-ru-uk.zip` загружается отдельно (один раз, ~40 МБ)
-            и скачивается помощником при первом запуске.
+            Скачайте `KikitaWoWVoice.exe` и запустите: он сам найдёт игру и поставит всё нужное.

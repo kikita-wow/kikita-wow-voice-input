@@ -1,0 +1,23 @@
+mod audio;
+mod input;
+mod setup;
+mod system;
+mod ui;
+
+pub use audio::{Recorder, microphones, play};
+pub use input::{set_hotkey, type_to_game};
+pub use setup::{grant_and_install_addon, install_addon_elevated, run_installer, run_uninstall, run_update};
+pub use system::{
+    data_dir, file_version, game_hints, init_thread, is_elevated, local_time, redirected, running_game, search_roots,
+};
+pub use ui::{notify, run_agent};
+
+use windows::core::HSTRING;
+
+fn wide(s: &str) -> HSTRING {
+    HSTRING::from(s)
+}
+
+fn err(what: &str, e: windows::core::Error) -> String {
+    format!("{what}: {}", e.message())
+}

@@ -1,12 +1,2 @@
-# build artifacts
-helper/.venv/
-helper/build/
-helper/dist/
-helper/*.spec
-__pycache__/
-*.pyc
+/target
 *.log
-installer/bundle/
-**/build/
-**/dist/
-*.spec
