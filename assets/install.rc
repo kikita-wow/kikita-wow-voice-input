@@ -1,0 +1,29 @@
+// Окно установки. Номера совпадают с константами в src/platform/windows/ui.rs.
+#define DS_SETFONT 0x40
+#define DS_FIXEDSYS 0x0008
+#define DS_MODALFRAME 0x80
+#define DS_CENTER 0x0800
+#define DS_SETFOREGROUND 0x0200
+#define WS_POPUP 0x80000000
+#define WS_CAPTION 0x00C00000
+#define WS_SYSMENU 0x00080000
+#define WS_TABSTOP 0x00010000
+#define BS_AUTOCHECKBOX 3
+#define SS_NOPREFIX 0x80
+#define SS_EDITCONTROL 0x2000
+
+100 DIALOGEX 0, 0, 290, 196
+STYLE DS_SETFONT | DS_FIXEDSYS | DS_MODALFRAME | DS_CENTER | DS_SETFOREGROUND | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Kikita WoW Voice"
+FONT 9, "Segoe UI", 400, 0, 1
+BEGIN
+    LTEXT "Установить голосовой ввод?", 101, 12, 10, 266, 14
+    LTEXT "", 102, 12, 30, 266, 34, SS_NOPREFIX | SS_EDITCONTROL
+    LTEXT "Программа поставит в игру аддон и скачает модель распознавания (35 МБ). Дальше она ждёт игру значком у часов. Микрофон включается, только пока вы держите клавишу в игре.", 103, 12, 68, 266, 32
+    CONTROL "Запускать вместе с Windows", 110, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 12, 106, 266, 12
+    CONTROL "Добавить в меню «Пуск»", 111, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 12, 122, 266, 12
+    CONTROL "Создать ярлык на рабочем столе", 112, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 12, 138, 266, 12
+    DEFPUSHBUTTON "Установить", 1, 78, 172, 64, 16
+    PUSHBUTTON "Другая папка…", 120, 146, 172, 68, 16
+    PUSHBUTTON "Отмена", 2, 218, 172, 60, 16
+END

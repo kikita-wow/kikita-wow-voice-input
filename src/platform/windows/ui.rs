@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::{CreateFontIndirectW, GetObjectW, HGDIOBJ, LOGFONTW};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
@@ -158,6 +159,7 @@ const ID_UPDATE: usize = 4;
 const ID_LOG: usize = 5;
 const ID_ADMIN: usize = 6;
 const ID_EXIT: usize = 7;
+const ID_AUTOSTART: usize = 8;
 const ID_LANG: usize = 100;
 const ID_MIC: usize = 200;
 const LANGS: [(&str, &str); 3] = [("ru", "Русский"), ("en", "English"), ("uk", "Українська")];
@@ -167,6 +169,7 @@ fn menu(hwnd: HWND) {
     let c = cfg.lock().unwrap().clone();
     let mics = microphones().unwrap_or_default();
     let running = super::running_game();
+    let autostart = setup::autostart();
     let chosen = unsafe {
         let add = |m: HMENU, id: usize, text: &str, checked: bool, enabled: bool| {
             let flags = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED } | if enabled { MF_ENABLED } else { MF_GRAYED };
@@ -188,6 +191,7 @@ fn menu(hwnd: HWND) {
         add(root, ID_SEND, "Сразу отправлять в чат", c.auto_send, true);
         add(root, ID_SOUNDS, "Звук начала и конца записи", c.sounds, true);
         let _ = AppendMenuW(root, MF_SEPARATOR, 0, PCWSTR::null());
+        add(root, ID_AUTOSTART, "Запускать вместе с Windows", autostart, true);
         add(root, ID_FOLDER, "Добавить папку игры…", false, true);
         add(root, ID_UPDATE, "Проверить обновления", false, true);
         add(root, ID_LOG, "Открыть журнал", false, true);
@@ -206,6 +210,11 @@ fn menu(hwnd: HWND) {
     match chosen {
         ID_SEND => app::change(&cfg, &commands, |c| c.auto_send = !c.auto_send),
         ID_SOUNDS => app::change(&cfg, &commands, |c| c.sounds = !c.sounds),
+        ID_AUTOSTART => {
+            if let Err(e) = setup::set_autostart(!autostart) {
+                message(&e, true);
+            }
+        }
         ID_FOLDER => add_folder(&cfg, &commands),
         ID_UPDATE => {
             std::thread::spawn(update_by_hand);
@@ -320,6 +329,97 @@ pub fn ask(heading: &str, text: &str, buttons: &[(i32, &str)]) -> i32 {
         }
     }
     (pressed - 100).max(0)
+}
+
+/// Что человек выбрал в окне установки.
+#[derive(Clone, Copy)]
+pub struct Options {
+    pub autostart: bool,
+    pub start_menu: bool,
+    pub desktop: bool,
+}
+
+pub enum Answer {
+    Install,
+    OtherFolder,
+    Cancel,
+}
+
+// Номера из assets/install.rc
+const DLG_INSTALL: usize = 100;
+const DLG_HEADING: i32 = 101;
+const DLG_GAMES: i32 = 102;
+const DLG_AUTOSTART: i32 = 110;
+const DLG_START_MENU: i32 = 111;
+const DLG_DESKTOP: i32 = 112;
+const DLG_OTHER: i32 = 120;
+
+struct InstallDialog<'a> {
+    games: HSTRING,
+    options: &'a mut Options,
+}
+
+impl InstallDialog<'_> {
+    fn checks(&mut self) -> [(i32, &mut bool); 3] {
+        let o = &mut *self.options;
+        [(DLG_AUTOSTART, &mut o.autostart), (DLG_START_MENU, &mut o.start_menu), (DLG_DESKTOP, &mut o.desktop)]
+    }
+}
+
+/// Окно установки; галочки читает из `options` и туда же пишет.
+pub fn ask_install(games: &str, options: &mut Options) -> Answer {
+    let mut dialog = InstallDialog { games: wide(games), options };
+    let result = unsafe {
+        let instance = HINSTANCE(GetModuleHandleW(None).unwrap_or_default().0);
+        DialogBoxParamW(Some(instance), PCWSTR(DLG_INSTALL as _), None, Some(install_proc), LPARAM(&mut dialog as *mut InstallDialog as isize))
+    };
+    match result as i32 {
+        r if r == IDOK.0 => Answer::Install,
+        DLG_OTHER => Answer::OtherFolder,
+        r => {
+            if r != IDCANCEL.0 {
+                log(&format!("окно установки: {r}, {}", windows::core::Error::from_thread()));
+            }
+            Answer::Cancel
+        }
+    }
+}
+
+unsafe extern "system" fn install_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> isize {
+    unsafe {
+        match msg {
+            WM_INITDIALOG => {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, l.0);
+                let dialog = &mut *(l.0 as *mut InstallDialog);
+                let _ = SetDlgItemTextW(hwnd, DLG_GAMES, &dialog.games);
+                for (id, on) in dialog.checks() {
+                    let _ = CheckDlgButton(hwnd, id, if *on { BST_CHECKED } else { BST_UNCHECKED });
+                }
+                // Заголовок тем же шрифтом, но крупнее.
+                let font = HGDIOBJ(SendMessageW(hwnd, WM_GETFONT, None, None).0 as _);
+                let mut f = LOGFONTW::default();
+                if GetObjectW(font, size_of::<LOGFONTW>() as i32, Some(&mut f as *mut _ as _)) > 0 {
+                    f.lfHeight = f.lfHeight * 4 / 3;
+                    let big = CreateFontIndirectW(&f);
+                    SendDlgItemMessageW(hwnd, DLG_HEADING, WM_SETFONT, WPARAM(big.0 as usize), LPARAM(1));
+                }
+                1
+            }
+            WM_COMMAND => {
+                let id = (w.0 & 0xFFFF) as i32;
+                if ![IDOK.0, IDCANCEL.0, DLG_OTHER].contains(&id) {
+                    return 0;
+                }
+                let dialog = &mut *(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut InstallDialog);
+                for (check, on) in dialog.checks() {
+                    *on = IsDlgButtonChecked(hwnd, check) == BST_CHECKED.0;
+                }
+                let _ = EndDialog(hwnd, id as isize);
+                1
+            }
+            _ => 0,
+        }
+    }
 }
 
 /// То, что рабочий поток сообщает окну с полосой.

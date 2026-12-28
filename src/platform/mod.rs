@@ -42,6 +42,8 @@ pub use current::{
 pub use current::{Recorder, microphones, play};
 // Клавиша и ввод в игру.
 pub use current::{set_hotkey, type_to_game};
+#[cfg(debug_assertions)]
+pub use current::install_to;
 // Режимы запуска, окна, уведомления.
 pub use current::{
     grant_and_install_addon, install_addon_elevated, notify, run_agent, run_installer, run_uninstall, run_update,

@@ -48,6 +48,7 @@ fn main() {
 fn dev(args: &[&str]) -> i32 {
     platform::init_thread();
     let result = match args {
+        ["install", dir, flags] => platform::install_to(Path::new(dir), flags),
         ["mics"] => platform::microphones().map(|m| format!("{m:#?}")),
         ["find", rest @ ..] => {
             let known: Vec<_> = rest.iter().map(Into::into).collect();

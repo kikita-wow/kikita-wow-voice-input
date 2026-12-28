@@ -8,20 +8,29 @@ use std::time::Duration;
 use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
-use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, w};
 
-use super::system::{delete_registry_key, delete_registry_value, set_registry_string, stop_running};
-use super::ui::{ask, key_text, message, pick_game, with_progress};
+use super::system::{
+    create_link, delete_registry_key, delete_registry_value, desktop_dir, link_target, registry_flag, registry_string, set_registry_string,
+    start_menu_dir, stop_running,
+};
+use super::ui::{Answer, Options, ask, ask_install, key_text, message, pick_game, with_progress};
 use crate::config::{Config, home, now};
 use crate::{Res, app, game, log, speech};
 
 const EXE: &str = "KikitaWoWVoice.exe";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+/// Здесь Windows помнит, что автозапуск выключили в диспетчере задач.
+const APPROVED_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 const UNINSTALL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KikitaWoWVoice";
 const NAME: &str = "KikitaWoWVoice";
+const LINK: &str = "Kikita WoW Voice.lnk";
+/// Ярлык, который ставила версия 0.1.
+const OLD_LINK: &str = "KikitaWoWVoice.lnk";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub fn current_exe() -> PathBuf {
@@ -46,7 +55,7 @@ pub fn run_installer() -> i32 {
     init();
     if current_exe().to_string_lossy().eq_ignore_ascii_case(&installed_exe().to_string_lossy()) {
         let _ = start_agent();
-        message("Программа работает: значок с микрофоном у часов. Настройки в игре: /kiv", false);
+        message("Программа работает и ждёт игру. Её значок у часов, иногда он спрятан за стрелкой «^». Настройки в игре: /kiv", false);
         return 0;
     }
 
@@ -56,6 +65,13 @@ pub fn run_installer() -> i32 {
         p.step("Проверяю ярлыки и диски, это займёт до минуты");
         game::find_clients(&known, Duration::from_secs(60))
     });
+    // При повторной установке показываем то, что есть сейчас.
+    let fresh = installed_version().is_none();
+    let mut options = Options {
+        autostart: fresh || autostart(),
+        start_menu: fresh || has_link(start_menu_dir()),
+        desktop: fresh || has_link(desktop_dir()),
+    };
     loop {
         if games.is_empty() {
             let text = "Не нашёл клиент World of Warcraft 3.3.5a. Покажите папку, где лежит Wow.exe.";
@@ -66,18 +82,14 @@ pub fn run_installer() -> i32 {
             continue;
         }
         let list: Vec<String> = games.iter().map(|g| g.display().to_string()).collect();
-        let text = format!(
-            "Игра найдена:\n{}\n\nПрограмма поставит туда аддон, скачает модель распознавания (35 МБ) и будет сама включаться вместе с игрой.",
-            list.join("\n")
-        );
-        match ask("Установить голосовой ввод?", &text, &[(1, "Установить"), (2, "Другая папка"), (3, "Отмена")]) {
-            1 => break,
-            2 => {
+        match ask_install(&format!("Игра найдена:\n{}", list.join("\n")), &mut options) {
+            Answer::Install => break,
+            Answer::OtherFolder => {
                 if let Some(dir) = pick_game() {
                     games = vec![dir];
                 }
             }
-            _ => return 1,
+            Answer::Cancel => return 1,
         }
     }
 
@@ -85,7 +97,7 @@ pub fn run_installer() -> i32 {
         cfg.lang = default_lang(&games).into();
         cfg.stamp = now();
     }
-    let result = with_progress("Устанавливаю", |p| install(&mut cfg, &games, p));
+    let result = with_progress("Устанавливаю", |p| install(&mut cfg, &games, options, p));
     let warnings = match result {
         Ok(w) => w,
         Err(e) => {
@@ -106,7 +118,7 @@ pub fn run_installer() -> i32 {
     0
 }
 
-fn install(cfg: &mut Config, games: &[PathBuf], p: &super::ui::Progress) -> Res<Vec<String>> {
+fn install(cfg: &mut Config, games: &[PathBuf], options: Options, p: &super::ui::Progress) -> Res<Vec<String>> {
     p.step("Копирую программу");
     copy_self()?;
     p.step("Ставлю аддон");
@@ -116,6 +128,8 @@ fn install(cfg: &mut Config, games: &[PathBuf], p: &super::ui::Progress) -> Res<
     }
     cfg.save()?;
     register()?;
+    let applied = [set_autostart(options.autostart), set_link(start_menu_dir(), options.start_menu), set_link(desktop_dir(), options.desktop)];
+    warnings.extend(applied.into_iter().filter_map(Res::err));
     p.step("Скачиваю модель");
     if let Err(e) = speech::download_model(&|done, total| p.bytes(done, total)) {
         // Не повод бросать установку: программа повторит загрузку при запуске игры.
@@ -147,6 +161,8 @@ fn copy_self() -> Res<()> {
             Ok(_) => {
                 // Метка «скачано из интернета» переехала бы вместе с файлом и мешала автозапуску.
                 let _ = std::fs::remove_file(format!("{}:Zone.Identifier", to.display()));
+                // Иначе ярлыки ещё долго показывают картинку прежней версии.
+                unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
                 return Ok(());
             }
             Err(e) => last = e.to_string(),
@@ -156,11 +172,54 @@ fn copy_self() -> Res<()> {
     Err(format!("Не удалось записать {}: {last}", to.display()))
 }
 
-/// Автозапуск и строка в «Установленных приложениях». Только для текущего пользователя.
+fn installed_version() -> Option<String> {
+    registry_string(HKEY_CURRENT_USER, UNINSTALL_KEY, "DisplayVersion")
+}
+
+pub fn autostart() -> bool {
+    // Нечётный первый байт: выключено в диспетчере задач.
+    registry_string(HKEY_CURRENT_USER, RUN_KEY, NAME).is_some() && registry_flag(APPROVED_KEY, NAME).is_none_or(|b| b & 1 == 0)
+}
+
+pub fn set_autostart(on: bool) -> Res<()> {
+    delete_registry_value(APPROVED_KEY, NAME);
+    if !on {
+        delete_registry_value(RUN_KEY, NAME);
+        return Ok(());
+    }
+    let command = format!("\"{}\" --agent", installed_exe().display());
+    set_registry_string(RUN_KEY, NAME, &command).map_err(|e| super::err("Автозапуск не включён", e))
+}
+
+fn is_our_link(link: &Path) -> bool {
+    link_target(link).is_some_and(|t| t.to_string_lossy().eq_ignore_ascii_case(&installed_exe().to_string_lossy()))
+}
+
+fn has_link(dir: Option<PathBuf>) -> bool {
+    dir.is_some_and(|d| is_our_link(&d.join(LINK)) || is_our_link(&d.join(OLD_LINK)))
+}
+
+fn set_link(dir: Option<PathBuf>, on: bool) -> Res<()> {
+    let Some(dir) = dir else { return Ok(()) };
+    remove_link(&dir.join(OLD_LINK));
+    if !on {
+        remove_link(&dir.join(LINK));
+        return Ok(());
+    }
+    create_link(&dir.join(LINK), &installed_exe()).map_err(|e| super::err("Ярлык не создан", e))
+}
+
+/// Удаляет ярлык, только если он ведёт на нашу программу.
+fn remove_link(link: &Path) {
+    if is_our_link(link) {
+        let _ = std::fs::remove_file(link);
+    }
+}
+
+/// Строка в «Установленных приложениях». Только для текущего пользователя.
 fn register() -> Res<()> {
     let exe = installed_exe().display().to_string();
     let values = [
-        (RUN_KEY, NAME, format!("\"{exe}\" --agent")),
         (UNINSTALL_KEY, "DisplayName", "Kikita WoW Voice".into()),
         (UNINSTALL_KEY, "DisplayVersion", env!("CARGO_PKG_VERSION").into()),
         (UNINSTALL_KEY, "Publisher", "Kikita13".into()),
@@ -168,7 +227,7 @@ fn register() -> Res<()> {
         (UNINSTALL_KEY, "UninstallString", format!("\"{exe}\" --uninstall")),
     ];
     for (key, name, value) in values {
-        set_registry_string(key, name, &value).map_err(|e| super::err("Автозапуск не включён", e))?;
+        set_registry_string(key, name, &value).map_err(|e| super::err("Программа не добавлена в список приложений", e))?;
     }
     Ok(())
 }
@@ -184,6 +243,12 @@ pub fn run_update() -> i32 {
     let games = cfg.games.clone();
     let result = copy_self().and_then(|_| {
         let errors = app::install_everywhere(&mut cfg, &games);
+        // Версия 0.2.0 ещё не создавала ярлык в «Пуске». Позже это выбор человека, его не трогаем.
+        if installed_version().as_deref() == Some("0.2.0")
+            && let Err(e) = set_link(start_menu_dir(), true)
+        {
+            log(&e);
+        }
         register()?;
         start_agent()?;
         if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
@@ -208,7 +273,9 @@ pub fn run_uninstall() -> i32 {
             message(&format!("Аддон остался в {}: {e}", game::addon_dir(&dir).display()), true);
         }
     }
-    delete_registry_value(RUN_KEY, NAME);
+    let _ = set_autostart(false);
+    let _ = set_link(desktop_dir(), false);
+    let _ = set_link(start_menu_dir(), false);
     delete_registry_key(UNINSTALL_KEY);
     // Себя удалить нельзя, пока работаем: это сделает cmd после нашего выхода.
     let tail = format!("/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", home().display());
@@ -264,4 +331,13 @@ pub fn grant_and_install_addon(dir: &Path) -> i32 {
         .creation_flags(CREATE_NO_WINDOW)
         .status();
     !status.is_ok_and(|s| s.success()) as i32
+}
+
+/// Установка без вопросов: проверить её на игре-заглушке. `flags`: автозапуск, «Пуск», рабочий стол, например 101.
+#[cfg(debug_assertions)]
+pub fn install_to(dir: &Path, flags: &str) -> Res<String> {
+    let on = |i| flags.as_bytes().get(i) == Some(&b'1');
+    let options = Options { autostart: on(0), start_menu: on(1), desktop: on(2) };
+    let warnings = with_progress("Устанавливаю", |p| install(&mut Config::load(), &[dir.to_path_buf()], options, p))?;
+    Ok(format!("{warnings:?}"))
 }

@@ -191,6 +191,24 @@ pub fn game_hints() -> Vec<PathBuf> {
     out
 }
 
+/// Папки, где лежат ярлыки человека: рабочий стол и меню «Пуск».
+pub fn desktop_dir() -> Option<PathBuf> {
+    known_folder(&FOLDERID_Desktop)
+}
+
+pub fn start_menu_dir() -> Option<PathBuf> {
+    known_folder(&FOLDERID_Programs)
+}
+
+pub fn create_link(link: &Path, target: &Path) -> windows::core::Result<()> {
+    unsafe {
+        let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        shell.SetPath(&HSTRING::from(target.as_os_str()))?;
+        shell.SetDescription(windows::core::w!("Голосовой ввод в чат World of Warcraft 3.3.5a"))?;
+        shell.cast::<IPersistFile>()?.Save(&HSTRING::from(link.as_os_str()), true)
+    }
+}
+
 fn collect_links(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for path in entries.flatten().map(|e| e.path()) {
@@ -204,7 +222,7 @@ fn collect_links(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn link_target(link: &Path) -> Option<PathBuf> {
+pub fn link_target(link: &Path) -> Option<PathBuf> {
     unsafe {
         let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         shell.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(link.as_os_str()), STGM_READ).ok()?;
@@ -240,6 +258,16 @@ pub fn set_registry_string(key: &str, name: &str, value: &str) -> windows::core:
     unsafe {
         RegSetKeyValueW(HKEY_CURRENT_USER, &wide(key), &wide(name), REG_SZ.0, Some(data.as_ptr() as _), (data.len() * 2) as u32).ok()
     }
+}
+
+/// Первый байт двоичного значения.
+pub fn registry_flag(key: &str, name: &str) -> Option<u8> {
+    let mut buf = [0u8; 64];
+    let mut len = buf.len() as u32;
+    unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, &wide(key), &wide(name), RRF_RT_REG_BINARY, None, Some(buf.as_mut_ptr() as _), Some(&mut len)).ok().ok()?;
+    }
+    (len > 0).then_some(buf[0])
 }
 
 pub fn delete_registry_value(key: &str, name: &str) {
