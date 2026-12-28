@@ -38,7 +38,7 @@ import urllib.request
 import wave
 import zipfile
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 APP_NAME = "KikitaWoWVoice"
 REPO = "kikita13/kikita-wow-voice"
 GITHUB_API = "https://api.github.com/repos/%s/releases/latest" % REPO
