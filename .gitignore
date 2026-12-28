@@ -6,3 +6,7 @@ helper/*.spec
 __pycache__/
 *.pyc
 *.log
+installer/bundle/
+**/build/
+**/dist/
+*.spec
