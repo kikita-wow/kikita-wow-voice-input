@@ -1,0 +1,30 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv --python 3.12 helper/.venv
+      - run: uv pip install --python helper/.venv sounddevice numpy pystray pillow pyinstaller
+      - run: |
+          helper/.venv/Scripts/python -m PyInstaller --onefile --windowed --name KikitaWoWVoice --clean --noconfirm --collect-all sounddevice --add-data "helper/bundle/voice.exe;." --add-data "helper/bundle/words.txt;." --add-data "helper/bundle/fixes.txt;." helper/app.py
+        working-directory: .
+      - name: Package
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $zip = "KikitaWoWVoice-$($tag.TrimStart('v')).zip"
+          Compress-Archive -Path helper/dist/KikitaWoWVoice.exe, addon/KikitaWoWVoice -DestinationPath $zip
+          Get-FileHash $zip
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: KikitaWoWVoice-*.zip
+          body: |
+            Моделька `model-en-ru-uk.zip` загружается отдельно (один раз, ~40 МБ)
+            и скачивается помощником при первом запуске.

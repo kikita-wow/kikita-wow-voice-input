@@ -1,0 +1,8 @@
+# build artifacts
+helper/.venv/
+helper/build/
+helper/dist/
+helper/*.spec
+__pycache__/
+*.pyc
+*.log

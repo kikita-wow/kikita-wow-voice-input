@@ -1,0 +1,6 @@
+## Interface: 30300
+## Title: Kikita WoW Voice
+## Notes: Мост голосового ввода (KikitaWoWVoice.exe). Разово в игре: макрос "/kiv go" на Ctrl+Alt+Shift+V.
+## Author: Kikita13
+## Version: 0.1.0
+KikitaWoWVoice.lua
