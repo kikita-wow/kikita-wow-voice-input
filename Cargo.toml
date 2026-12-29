@@ -1,10 +1,10 @@
 [package]
-name = "kikita-wow-voice"
-version = "0.2.1"
+name = "kikita-wow-voice-input"
+version = "0.2.2"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Голосовой ввод в чат World of Warcraft 3.3.5a"
-repository = "https://github.com/kikita13/kikita-wow-voice"
+repository = "https://github.com/kikita13/kikita-wow-voice-input"
 # tests/fake_game: отдельная программа-заглушка, а не набор тестов
 autotests = false
 

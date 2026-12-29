@@ -41,19 +41,27 @@ impl Default for Config {
 
 /// Папка данных: exe, модель, настройки, журнал.
 pub fn home() -> PathBuf {
-    std::env::var_os("KIKITA_WOW_VOICE_HOME").map(PathBuf::from).unwrap_or_else(platform::data_dir)
+    std::env::var_os("KIKITA_WOW_VOICE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(platform::data_dir)
 }
 
 pub fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 impl Config {
     pub fn load() -> Config {
         let path = home().join("config.json");
-        let Ok(text) = std::fs::read_to_string(&path) else { return Config::default() };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Config::default();
+        };
         serde_json::from_str(&text).unwrap_or_else(|e| {
-            log(&format!("config.json не читается, беру настройки по умолчанию: {e}"));
+            log(&format!(
+                "config.json не читается, беру настройки по умолчанию: {e}"
+            ));
             Config::default()
         })
     }
@@ -64,7 +72,10 @@ impl Config {
     }
 
     pub fn add_game(&mut self, dir: &std::path::Path) -> bool {
-        let same = |a: &PathBuf| a.to_string_lossy().eq_ignore_ascii_case(&dir.to_string_lossy());
+        let same = |a: &PathBuf| {
+            a.to_string_lossy()
+                .eq_ignore_ascii_case(&dir.to_string_lossy())
+        };
         if self.games.iter().any(same) {
             return false;
         }

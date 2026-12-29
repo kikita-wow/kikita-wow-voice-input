@@ -9,7 +9,8 @@ use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 use crate::Res;
 
-const LATEST: &str = "https://api.github.com/repos/kikita13/kikita-wow-voice/releases/latest";
+const LATEST: &str =
+    "https://api.github.com/repos/kikita-wow/kikita-wow-voice-input/releases/latest";
 const EXE: &str = "KikitaWoWVoice.exe";
 
 pub struct Update {
@@ -23,7 +24,12 @@ fn agent() -> ureq::Agent {
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .user_agent("KikitaWoWVoice")
-        .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build())
+        .tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::NativeTls)
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
         .build()
         .into()
 }
@@ -32,7 +38,12 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub fn download(url: &str, to: &Path, sha256: Option<&str>, progress: &dyn Fn(u64, u64)) -> Res<()> {
+pub fn download(
+    url: &str,
+    to: &Path,
+    sha256: Option<&str>,
+    progress: &dyn Fn(u64, u64),
+) -> Res<()> {
     let fail = |e: &dyn std::fmt::Display| format!("Не удалось скачать файл: {e}");
     let mut response = agent().get(url).call().map_err(|e| fail(&e))?;
     let total = response.body().content_length().unwrap_or(0);
@@ -53,7 +64,9 @@ pub fn download(url: &str, to: &Path, sha256: Option<&str>, progress: &dyn Fn(u6
         progress(done, total);
     }
     match sha256 {
-        Some(want) if hex(&hash.finalize()) != want => Err("Скачанный файл повреждён, попробуйте ещё раз".into()),
+        Some(want) if hex(&hash.finalize()) != want => {
+            Err("Скачанный файл повреждён, попробуйте ещё раз".into())
+        }
         _ => Ok(()),
     }
 }
@@ -74,11 +87,17 @@ fn pick(release: &serde_json::Value, current: &str) -> Option<Update> {
     if parse(version)? <= parse(current)? {
         return None;
     }
-    let asset = release["assets"].as_array()?.iter().find(|a| a["name"] == EXE)?;
+    let asset = release["assets"]
+        .as_array()?
+        .iter()
+        .find(|a| a["name"] == EXE)?;
     Some(Update {
         version: version.to_string(),
         url: asset["browser_download_url"].as_str()?.to_string(),
-        sha256: asset["digest"].as_str()?.strip_prefix("sha256:")?.to_string(),
+        sha256: asset["digest"]
+            .as_str()?
+            .strip_prefix("sha256:")?
+            .to_string(),
     })
 }
 
@@ -97,7 +116,10 @@ mod tests {
             serde_json::json!({"tag_name": tag, "assets": [
                 {"name": name, "browser_download_url": "https://x/y", "digest": "sha256:ab"}]})
         };
-        assert_eq!(pick(&release("v0.10.0", EXE), "0.9.1").unwrap().version, "0.10.0");
+        assert_eq!(
+            pick(&release("v0.10.0", EXE), "0.9.1").unwrap().version,
+            "0.10.0"
+        );
         assert!(pick(&release("v0.9.1", EXE), "0.9.1").is_none());
         assert!(pick(&release("v0.10.0", "other.zip"), "0.9.1").is_none());
         assert!(pick(&release("nightly", EXE), "0.9.1").is_none());

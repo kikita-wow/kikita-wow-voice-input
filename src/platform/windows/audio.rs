@@ -35,7 +35,10 @@ pub fn microphones() -> Res<Vec<Microphone>> {
                 let raw = device.GetId()?;
                 let id = raw.to_string().unwrap_or_default();
                 CoTaskMemFree(Some(raw.0 as _));
-                let name = device.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_Device_FriendlyName)?.to_string();
+                let name = device
+                    .OpenPropertyStore(STGM_READ)?
+                    .GetValue(&PKEY_Device_FriendlyName)?
+                    .to_string();
                 out.push(Microphone { id, name });
             }
             Ok(out)
@@ -60,7 +63,8 @@ impl Recorder {
             init_thread();
             capture(&mic, &flag, &ready).map_err(|e| {
                 let text = if e.code() == E_ACCESSDENIED {
-                    "Windows не даёт доступ к микрофону: Параметры > Конфиденциальность > Микрофон".to_string()
+                    "Windows не даёт доступ к микрофону: Параметры > Конфиденциальность > Микрофон"
+                        .to_string()
                 } else {
                     err("Микрофон не записывает", e)
                 };
@@ -68,20 +72,32 @@ impl Recorder {
                 text
             })
         });
-        started.recv().unwrap_or_else(|_| Err("Микрофон не записывает".into()))?;
+        started
+            .recv()
+            .unwrap_or_else(|_| Err("Микрофон не записывает".into()))?;
         Ok(Recorder { stop, thread })
     }
 
     pub fn finish(self) -> Res<Vec<f32>> {
         self.stop.store(true, Ordering::Relaxed);
-        self.thread.join().unwrap_or_else(|_| Err("Запись прервана".into()))
+        self.thread
+            .join()
+            .unwrap_or_else(|_| Err("Запись прервана".into()))
     }
 }
 
-fn capture(mic: &str, stop: &AtomicBool, ready: &mpsc::Sender<Res<()>>) -> windows::core::Result<Vec<f32>> {
+fn capture(
+    mic: &str,
+    stop: &AtomicBool,
+    ready: &mpsc::Sender<Res<()>>,
+) -> windows::core::Result<Vec<f32>> {
     unsafe {
         let all = enumerator()?;
-        let chosen = if mic.is_empty() { None } else { all.GetDevice(&wide(mic)).ok() };
+        let chosen = if mic.is_empty() {
+            None
+        } else {
+            all.GetDevice(&wide(mic)).ok()
+        };
         let chosen = chosen.filter(|d| d.GetState().is_ok_and(|s| s == DEVICE_STATE_ACTIVE));
         let device = match chosen {
             Some(d) => d,
@@ -118,7 +134,10 @@ fn capture(mic: &str, stop: &AtomicBool, ready: &mpsc::Sender<Res<()>>) -> windo
                 if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
                     pcm.resize(pcm.len() + frames as usize, 0.0);
                 } else {
-                    pcm.extend_from_slice(std::slice::from_raw_parts(data as *const f32, frames as usize));
+                    pcm.extend_from_slice(std::slice::from_raw_parts(
+                        data as *const f32,
+                        frames as usize,
+                    ));
                 }
                 source.ReleaseBuffer(frames)?;
             }

@@ -10,13 +10,16 @@ use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
-use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows::Win32::UI::Shell::{
+    SEE_MASK_NOCLOSEPROCESS, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, SHELLEXECUTEINFOW,
+    ShellExecuteExW,
+};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, w};
 
 use super::system::{
-    create_link, delete_registry_key, delete_registry_value, desktop_dir, link_target, registry_flag, registry_string, set_registry_string,
-    start_menu_dir, stop_running,
+    create_link, delete_registry_key, delete_registry_value, desktop_dir, link_target,
+    registry_flag, registry_string, set_registry_string, start_menu_dir, stop_running,
 };
 use super::ui::{Answer, Options, ask, ask_install, key_text, message, pick_game, with_progress};
 use crate::config::{Config, home, now};
@@ -25,10 +28,12 @@ use crate::{Res, app, game, log, speech};
 const EXE: &str = "KikitaWoWVoice.exe";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 /// Здесь Windows помнит, что автозапуск выключили в диспетчере задач.
-const APPROVED_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
-const UNINSTALL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KikitaWoWVoice";
+const APPROVED_KEY: &str =
+    "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+const UNINSTALL_KEY: &str =
+    "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KikitaWoWVoice";
 const NAME: &str = "KikitaWoWVoice";
-const LINK: &str = "Kikita WoW Voice.lnk";
+const LINK: &str = "Kikita WoW Voice Input.lnk";
 /// Ярлык, который ставила версия 0.1.
 const OLD_LINK: &str = "KikitaWoWVoice.lnk";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -39,6 +44,84 @@ pub fn current_exe() -> PathBuf {
 
 fn installed_exe() -> PathBuf {
     home().join(EXE)
+}
+
+/// Explicit install from the ecosystem manager. The chosen game path is passed
+/// as one argument; no shell command, extra folder picker or default autostart.
+pub fn install_managed(dir: &Path) -> i32 {
+    init();
+    let result = (|| -> Res<()> {
+        if !game::is_client(dir) {
+            return Err("Клиент WoW 3.3.5a не найден".into());
+        }
+        if super::running_game().is_some() {
+            return Err("Закройте игру перед установкой".into());
+        }
+        let files = game::managed_files(dir)
+            .into_iter()
+            .chain([installed_exe(), home().join("config.json")]);
+        let snapshot = crate::install_tx::Snapshot::capture(files)?;
+        let names = [
+            "DisplayName",
+            "DisplayVersion",
+            "Publisher",
+            "DisplayIcon",
+            "UninstallString",
+        ];
+        let registry: Vec<_> = names
+            .iter()
+            .map(|name| {
+                (
+                    *name,
+                    registry_string(HKEY_CURRENT_USER, UNINSTALL_KEY, name),
+                )
+            })
+            .collect();
+        let mut cfg = Config::load();
+        if cfg.stamp == 0 {
+            cfg.lang = default_lang(&[dir.to_path_buf()]).into();
+            cfg.stamp = now();
+        }
+        let installed = (|| -> Res<()> {
+            copy_self()?;
+            game::write_addon(dir).map_err(|e| e.to_string())?;
+            cfg.add_game(dir);
+            cfg.save()?;
+            register()?;
+            game::write_state(dir, &cfg, &[])?;
+            // The agent already retries missing model downloads at game start.
+            if let Err(error) = speech::download_model(&|_, _| {}) {
+                log(&format!("модель будет загружена позже: {error}"));
+            }
+            start_agent()?;
+            Ok(())
+        })();
+        if let Err(error) = installed {
+            stop_running(&installed_exe());
+            let restored = snapshot.restore();
+            for (name, old) in registry {
+                match old {
+                    Some(value) => {
+                        if let Err(e) = set_registry_string(UNINSTALL_KEY, name, &value) {
+                            log(&format!("Откат реестра {name}: {e}"));
+                        }
+                    }
+                    None => delete_registry_value(UNINSTALL_KEY, name),
+                }
+            }
+            if installed_exe().is_file() {
+                let _ = start_agent();
+            }
+            restored.map_err(|rollback| format!("{error}. Ошибка отката: {rollback}"))?;
+            return Err(format!("{error}. Прежние файлы восстановлены."));
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        log(&format!("установка из менеджера: {error}"));
+        return 1;
+    }
+    0
 }
 
 pub fn update_file() -> PathBuf {
@@ -53,9 +136,15 @@ fn init() {
 
 pub fn run_installer() -> i32 {
     init();
-    if current_exe().to_string_lossy().eq_ignore_ascii_case(&installed_exe().to_string_lossy()) {
+    if current_exe()
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&installed_exe().to_string_lossy())
+    {
         let _ = start_agent();
-        message("Программа работает и ждёт игру. Её значок у часов, иногда он спрятан за стрелкой «^». Настройки в игре: /kiv", false);
+        message(
+            "Программа работает и ждёт игру. Её значок у часов, иногда он спрятан за стрелкой «^». Настройки в игре: /kiv",
+            false,
+        );
         return 0;
     }
 
@@ -74,8 +163,10 @@ pub fn run_installer() -> i32 {
     };
     loop {
         if games.is_empty() {
-            let text = "Не нашёл клиент World of Warcraft 3.3.5a. Покажите папку, где лежит Wow.exe.";
-            if ask("Где игра?", text, &[(1, "Выбрать папку"), (2, "Отмена")]) != 1 {
+            let text =
+                "Не нашёл клиент World of Warcraft 3.3.5a. Покажите папку, где лежит Wow.exe.";
+            if ask("Где игра?", text, &[(1, "Выбрать папку"), (2, "Отмена")]) != 1
+            {
                 return 1;
             }
             games.extend(pick_game());
@@ -97,7 +188,9 @@ pub fn run_installer() -> i32 {
         cfg.lang = default_lang(&games).into();
         cfg.stamp = now();
     }
-    let result = with_progress("Устанавливаю", |p| install(&mut cfg, &games, options, p));
+    let result = with_progress("Устанавливаю", |p| {
+        install(&mut cfg, &games, options, p)
+    });
     let warnings = match result {
         Ok(w) => w,
         Err(e) => {
@@ -118,7 +211,12 @@ pub fn run_installer() -> i32 {
     0
 }
 
-fn install(cfg: &mut Config, games: &[PathBuf], options: Options, p: &super::ui::Progress) -> Res<Vec<String>> {
+fn install(
+    cfg: &mut Config,
+    games: &[PathBuf],
+    options: Options,
+    p: &super::ui::Progress,
+) -> Res<Vec<String>> {
     p.step("Копирую программу");
     copy_self()?;
     p.step("Ставлю аддон");
@@ -128,7 +226,11 @@ fn install(cfg: &mut Config, games: &[PathBuf], options: Options, p: &super::ui:
     }
     cfg.save()?;
     register()?;
-    let applied = [set_autostart(options.autostart), set_link(start_menu_dir(), options.start_menu), set_link(desktop_dir(), options.desktop)];
+    let applied = [
+        set_autostart(options.autostart),
+        set_link(start_menu_dir(), options.start_menu),
+        set_link(desktop_dir(), options.desktop),
+    ];
     warnings.extend(applied.into_iter().filter_map(Res::err));
     p.step("Скачиваю модель");
     if let Err(e) = speech::download_model(&|done, total| p.bytes(done, total)) {
@@ -178,7 +280,8 @@ fn installed_version() -> Option<String> {
 
 pub fn autostart() -> bool {
     // Нечётный первый байт: выключено в диспетчере задач.
-    registry_string(HKEY_CURRENT_USER, RUN_KEY, NAME).is_some() && registry_flag(APPROVED_KEY, NAME).is_none_or(|b| b & 1 == 0)
+    registry_string(HKEY_CURRENT_USER, RUN_KEY, NAME).is_some()
+        && registry_flag(APPROVED_KEY, NAME).is_none_or(|b| b & 1 == 0)
 }
 
 pub fn set_autostart(on: bool) -> Res<()> {
@@ -192,7 +295,10 @@ pub fn set_autostart(on: bool) -> Res<()> {
 }
 
 fn is_our_link(link: &Path) -> bool {
-    link_target(link).is_some_and(|t| t.to_string_lossy().eq_ignore_ascii_case(&installed_exe().to_string_lossy()))
+    link_target(link).is_some_and(|t| {
+        t.to_string_lossy()
+            .eq_ignore_ascii_case(&installed_exe().to_string_lossy())
+    })
 }
 
 fn has_link(dir: Option<PathBuf>) -> bool {
@@ -220,20 +326,37 @@ fn remove_link(link: &Path) {
 fn register() -> Res<()> {
     let exe = installed_exe().display().to_string();
     let values = [
-        (UNINSTALL_KEY, "DisplayName", "Kikita WoW Voice".into()),
-        (UNINSTALL_KEY, "DisplayVersion", env!("CARGO_PKG_VERSION").into()),
+        (
+            UNINSTALL_KEY,
+            "DisplayName",
+            "Kikita WoW Voice Input".into(),
+        ),
+        (
+            UNINSTALL_KEY,
+            "DisplayVersion",
+            env!("CARGO_PKG_VERSION").into(),
+        ),
         (UNINSTALL_KEY, "Publisher", "Kikita13".into()),
         (UNINSTALL_KEY, "DisplayIcon", exe.clone()),
-        (UNINSTALL_KEY, "UninstallString", format!("\"{exe}\" --uninstall")),
+        (
+            UNINSTALL_KEY,
+            "UninstallString",
+            format!("\"{exe}\" --uninstall"),
+        ),
     ];
     for (key, name, value) in values {
-        set_registry_string(key, name, &value).map_err(|e| super::err("Программа не добавлена в список приложений", e))?;
+        set_registry_string(key, name, &value)
+            .map_err(|e| super::err("Программа не добавлена в список приложений", e))?;
     }
     Ok(())
 }
 
 fn start_agent() -> Res<()> {
-    Command::new(installed_exe()).arg("--agent").spawn().map(|_| ()).map_err(|e| format!("Программа не запустилась: {e}"))
+    Command::new(installed_exe())
+        .arg("--agent")
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Программа не запустилась: {e}"))
 }
 
 /// Запущен скачанный файл новой версии: молча встаёт на место старой.
@@ -251,7 +374,11 @@ pub fn run_update() -> i32 {
         }
         register()?;
         start_agent()?;
-        if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("\n"))
+        }
     });
     if let Err(e) = result {
         log(&format!("обновление: {e}"));
@@ -264,13 +391,21 @@ pub fn run_update() -> i32 {
 pub fn run_uninstall() -> i32 {
     init();
     let text = "Будут удалены программа, модель распознавания и аддон из папки игры.";
-    if ask("Удалить Kikita WoW Voice?", text, &[(1, "Удалить"), (2, "Отмена")]) != 1 {
+    if ask(
+        "Удалить Kikita WoW Voice Input?",
+        text,
+        &[(1, "Удалить"), (2, "Отмена")],
+    ) != 1
+    {
         return 1;
     }
     stop_running(&installed_exe());
     for dir in Config::load().games {
         if let Err(e) = game::remove_addon(&dir) {
-            message(&format!("Аддон остался в {}: {e}", game::addon_dir(&dir).display()), true);
+            message(
+                &format!("Аддон остался в {}: {e}", game::addon_dir(&dir).display()),
+                true,
+            );
         }
     }
     let _ = set_autostart(false);
@@ -278,8 +413,15 @@ pub fn run_uninstall() -> i32 {
     let _ = set_link(start_menu_dir(), false);
     delete_registry_key(UNINSTALL_KEY);
     // Себя удалить нельзя, пока работаем: это сделает cmd после нашего выхода.
-    let tail = format!("/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", home().display());
-    let _ = Command::new("cmd").raw_arg(tail).current_dir(std::env::temp_dir()).creation_flags(CREATE_NO_WINDOW).spawn();
+    let tail = format!(
+        "/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"",
+        home().display()
+    );
+    let _ = Command::new("cmd")
+        .raw_arg(tail)
+        .current_dir(std::env::temp_dir())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
     0
 }
 
@@ -311,7 +453,11 @@ pub fn run_as_admin(exe: &Path, args: &str, wait: bool) -> Res<()> {
 }
 
 pub fn install_addon_elevated(dir: &Path) -> Res<()> {
-    run_as_admin(&current_exe(), &format!("--install-addon \"{}\"", dir.display()), true)
+    run_as_admin(
+        &current_exe(),
+        &format!("--install-addon \"{}\"", dir.display()),
+        true,
+    )
 }
 
 /// Выполняется с правами администратора: ставит аддон и открывает его папку для записи,
@@ -337,7 +483,13 @@ pub fn grant_and_install_addon(dir: &Path) -> i32 {
 #[cfg(debug_assertions)]
 pub fn install_to(dir: &Path, flags: &str) -> Res<String> {
     let on = |i| flags.as_bytes().get(i) == Some(&b'1');
-    let options = Options { autostart: on(0), start_menu: on(1), desktop: on(2) };
-    let warnings = with_progress("Устанавливаю", |p| install(&mut Config::load(), &[dir.to_path_buf()], options, p))?;
+    let options = Options {
+        autostart: on(0),
+        start_menu: on(1),
+        desktop: on(2),
+    };
+    let warnings = with_progress("Устанавливаю", |p| {
+        install(&mut Config::load(), &[dir.to_path_buf()], options, p)
+    })?;
     Ok(format!("{warnings:?}"))
 }

@@ -1,4 +1,4 @@
--- Окно настроек: /kiv или Интерфейс -> Модификации -> Kikita WoW Voice.
+-- Окно настроек: /kiv или Интерфейс -> Модификации -> Kikita WoW Voice Input.
 --
 -- Аддону нельзя ни видеть устройства Windows, ни писать файлы. Список микрофонов
 -- программа кладёт в State.lua, а выбор игрока уходит обратно через
@@ -324,7 +324,9 @@ local function build()
 	f.apply:SetScript("OnClick", apply)
 	label(f, programRunning() and "Интерфейс перезагрузится за пару секунд"
 		or "|cFFFF5555Программа KikitaWoWVoice не запущена|r", 152, y - 6, "GameFontHighlightSmall")
-	f:SetHeight(-y + 46)
+	button(f,"Экспорт",120,22,y-36):SetScript("OnClick",function() KikitaSettingsIO.OpenTransfer(false,"voice-input") end)
+	button(f,"Импорт",120,152,y-36):SetScript("OnClick",function() KikitaSettingsIO.OpenTransfer(true,"voice-input") end)
+	f:SetHeight(-y + 84)
 	f:Hide()
 end
 
@@ -343,12 +345,58 @@ function KV.OpenSettings()
 end
 
 SLASH_KIKITAWOWVOICE1 = "/kiv"
-SLASH_KIKITAWOWVOICE2 = "/kikita"
 SlashCmdList["KIKITAWOWVOICE"] = KV.OpenSettings
 
+-- Ecosystem settings API 1. The addon owns both its data and its migrations;
+-- the optional hub only invokes these functions.
+function KV.ExportSettings()
+    local result={}
+    for _,field in ipairs(FIELDS) do
+        if field~="mic" then
+            local value=current[field]
+            if value==nil then value=DEFAULTS[field] end
+            result[field]=value
+        end
+    end
+    return result
+end
+function KV.PrepareImport(data,schema)
+    if schema~=1 then return nil,"Неподдерживаемая схема Voice: "..tostring(schema) end
+    if type(data)~="table" then return nil,"Voice: ожидается объект настроек" end
+    local normalized={}
+    copy(DEFAULTS,normalized)
+    for _,field in ipairs(FIELDS) do
+        if field~="mic" and data[field]~=nil then
+            if type(data[field])~=type(DEFAULTS[field]) then return nil,"Voice: неверный тип "..field end
+            normalized[field]=data[field]
+        end
+    end
+    if normalized.lang~="ru" and normalized.lang~="en" and normalized.lang~="uk" then return nil,"Voice: неизвестный язык" end
+    if #normalized.words>MAX_WORDS or #normalized.key<1 or #normalized.key>64 or normalized.key:find('[%z\1-\31]') then return nil,"Voice: неверные слова или клавиша" end
+    normalized.mic=current.mic or DEFAULTS.mic
+    local old
+    if KikitaWoWVoiceDB then old={};for k,v in pairs(KikitaWoWVoiceDB) do old[k]=v end end
+    return {summary="Voice: клавиша, язык, слова и параметры записи. Микрофон этого ПК сохраняется.",
+        apply=function()
+            KikitaWoWVoiceDB={}
+            copy(normalized,KikitaWoWVoiceDB)
+            KikitaWoWVoiceDB.stamp=math.max(time(),(KikitaWoWVoice_State and KikitaWoWVoice_State.stamp or 0)+1,(old and old.stamp or 0)+1)
+            KV.LoadSettings();return true
+        end,
+        rollback=function()
+            KikitaWoWVoiceDB=old
+            KV.LoadSettings();return true
+        end}
+end
+KikitaAddonsRegistry=KikitaAddonsRegistry or {}
+KikitaAddonsRegistry["voice-input"]={addon="KikitaWoWVoiceInput",title="Kikita WoW Voice Input",description="Голосовой ввод в чат",settingsVersion=1,
+    open=function()
+        if window and window:IsShown() then window:Raise() else KV.OpenSettings() end
+    end,exportSettings=KV.ExportSettings,prepareImport=KV.PrepareImport}
+
 panel = CreateFrame("Frame", "KikitaWoWVoiceOptions", UIParent)
-panel.name = "Kikita WoW Voice"
-label(panel, "Kikita WoW Voice", 16, -16, "GameFontNormalLarge")
+panel.name = "Kikita WoW Voice Input"
+label(panel, "Kikita WoW Voice Input", 16, -16, "GameFontNormalLarge")
 label(panel, "Голосовой ввод в чат. Это же окно открывает команда /kiv", 16, -44, "GameFontHighlightSmall")
 button(panel, "Открыть настройки", 180, 16, -68):SetScript("OnClick", function()
 	InterfaceOptionsFrame:Hide()

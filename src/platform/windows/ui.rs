@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::{CreateFontIndirectW, GetObjectW, HGDIOBJ, LOGFONTW};
+use windows::Win32::Graphics::Gdi::{
+    CreateFontIndirectW, DeleteObject, GetObjectW, HFONT, HGDIOBJ, LOGFONTW,
+};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
@@ -22,7 +24,7 @@ use crate::app::{self, Command, Shared};
 use crate::config::{Config, home};
 use crate::{Res, game, log, net};
 
-pub const TITLE: PCWSTR = w!("Kikita WoW Voice");
+pub const TITLE: PCWSTR = w!("Kikita WoW Voice Input");
 const CLASS: PCWSTR = w!("KikitaWoWVoiceAgent");
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_BALLOON: u32 = WM_APP + 3;
@@ -59,7 +61,9 @@ pub fn run_agent() -> i32 {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         // При обновлении и перезапуске прежняя копия ещё может закрываться.
-        let Ok(mutex) = CreateMutexW(None, false, w!("Local\\KikitaWoWVoice")) else { return 1 };
+        let Ok(mutex) = CreateMutexW(None, false, w!("Local\\KikitaWoWVoice")) else {
+            return 1;
+        };
         let lock = WaitForSingleObject(mutex, 5000);
         if lock != WAIT_OBJECT_0 && lock != WAIT_ABANDONED {
             return 0;
@@ -68,11 +72,27 @@ pub fn run_agent() -> i32 {
         let _ = std::fs::remove_file(setup::update_file());
 
         let instance = HINSTANCE(GetModuleHandleW(None).unwrap_or_default().0);
-        let class = WNDCLASSW { lpfnWndProc: Some(window_proc), hInstance: instance, lpszClassName: CLASS, ..Default::default() };
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance,
+            lpszClassName: CLASS,
+            ..Default::default()
+        };
         RegisterClassW(&class);
         let _ = TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
         let created = CreateWindowExW(
-            WINDOW_EX_STYLE(0), CLASS, TITLE, WINDOW_STYLE(0), 0, 0, 0, 0, None, None, Some(instance), None,
+            WINDOW_EX_STYLE(0),
+            CLASS,
+            TITLE,
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance),
+            None,
         );
         let Ok(hwnd) = created else { return 1 };
         WINDOW.store(hwnd.0 as isize, Relaxed);
@@ -117,7 +137,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
 // ---------------------------------------------------------------- значок
 
 fn icon_data() -> NOTIFYICONDATAW {
-    NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: window(), uID: 1, ..Default::default() }
+    NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: window(),
+        uID: 1,
+        ..Default::default()
+    }
 }
 
 fn put(to: &mut [u16], text: &str) {
@@ -131,11 +156,18 @@ fn show_icon() {
     let mut d = icon_data();
     d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     d.uCallbackMessage = WM_TRAY;
-    put(&mut d.szTip, "Kikita WoW Voice");
+    put(&mut d.szTip, "Kikita WoW Voice Input");
     unsafe {
         let instance = HINSTANCE(GetModuleHandleW(None).unwrap_or_default().0);
         // Номер 1 даёт значку winresource.
-        let icon = LoadImageW(Some(instance), PCWSTR(1 as _), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+        let icon = LoadImageW(
+            Some(instance),
+            PCWSTR(1 as _),
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_SHARED,
+        );
         d.hIcon = HICON(icon.unwrap_or_default().0);
         let _ = Shell_NotifyIconW(NIM_ADD, &d);
     }
@@ -145,7 +177,7 @@ fn balloon(text: &str) {
     let mut d = icon_data();
     d.uFlags = NIF_INFO;
     d.dwInfoFlags = NIIF_NONE;
-    put(&mut d.szInfoTitle, "Kikita WoW Voice");
+    put(&mut d.szInfoTitle, "Kikita WoW Voice Input");
     put(&mut d.szInfo, text);
     unsafe {
         let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
@@ -165,45 +197,104 @@ const ID_MIC: usize = 200;
 const LANGS: [(&str, &str); 3] = [("ru", "Русский"), ("en", "English"), ("uk", "Українська")];
 
 fn menu(hwnd: HWND) {
-    let Some((cfg, commands)) = AGENT.with_borrow(|a| a.as_ref().map(|a| (a.cfg.clone(), a.commands.clone()))) else { return };
+    let Some((cfg, commands)) =
+        AGENT.with_borrow(|a| a.as_ref().map(|a| (a.cfg.clone(), a.commands.clone())))
+    else {
+        return;
+    };
     let c = cfg.lock().unwrap().clone();
     let mics = microphones().unwrap_or_default();
     let running = super::running_game();
     let autostart = setup::autostart();
     let chosen = unsafe {
         let add = |m: HMENU, id: usize, text: &str, checked: bool, enabled: bool| {
-            let flags = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED } | if enabled { MF_ENABLED } else { MF_GRAYED };
+            let flags = MF_STRING
+                | if checked { MF_CHECKED } else { MF_UNCHECKED }
+                | if enabled { MF_ENABLED } else { MF_GRAYED };
             let _ = AppendMenuW(m, flags, id, &wide(&text.replace('&', "&&")));
         };
-        let (Ok(root), Ok(mic_menu), Ok(lang_menu)) = (CreatePopupMenu(), CreatePopupMenu(), CreatePopupMenu()) else { return };
-        add(mic_menu, ID_MIC, "По умолчанию (как в Windows)", c.mic.is_empty(), true);
+        let (Ok(root), Ok(mic_menu), Ok(lang_menu)) =
+            (CreatePopupMenu(), CreatePopupMenu(), CreatePopupMenu())
+        else {
+            return;
+        };
+        add(
+            mic_menu,
+            ID_MIC,
+            "По умолчанию (как в Windows)",
+            c.mic.is_empty(),
+            true,
+        );
         for (i, m) in mics.iter().enumerate() {
             add(mic_menu, ID_MIC + 1 + i, &m.name, m.id == c.mic, true);
         }
         for (i, (code, name)) in LANGS.iter().enumerate() {
             add(lang_menu, ID_LANG + i, name, *code == c.lang, true);
         }
-        add(root, 0, if running.is_some() { "Игра запущена" } else { "Жду запуска игры" }, false, false);
-        add(root, 0, &format!("Клавиша: {} (меняется в игре: /kiv)", key_text(&c.key)), false, false);
+        add(
+            root,
+            0,
+            if running.is_some() {
+                "Игра запущена"
+            } else {
+                "Жду запуска игры"
+            },
+            false,
+            false,
+        );
+        add(
+            root,
+            0,
+            &format!("Клавиша: {} (меняется в игре: /kiv)", key_text(&c.key)),
+            false,
+            false,
+        );
         let _ = AppendMenuW(root, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(root, MF_POPUP, mic_menu.0 as usize, w!("Микрофон"));
         let _ = AppendMenuW(root, MF_POPUP, lang_menu.0 as usize, w!("Язык речи"));
         add(root, ID_SEND, "Сразу отправлять в чат", c.auto_send, true);
-        add(root, ID_SOUNDS, "Звук начала и конца записи", c.sounds, true);
+        add(
+            root,
+            ID_SOUNDS,
+            "Звук начала и конца записи",
+            c.sounds,
+            true,
+        );
         let _ = AppendMenuW(root, MF_SEPARATOR, 0, PCWSTR::null());
-        add(root, ID_AUTOSTART, "Запускать вместе с Windows", autostart, true);
+        add(
+            root,
+            ID_AUTOSTART,
+            "Запускать вместе с Windows",
+            autostart,
+            true,
+        );
         add(root, ID_FOLDER, "Добавить папку игры…", false, true);
         add(root, ID_UPDATE, "Проверить обновления", false, true);
         add(root, ID_LOG, "Открыть журнал", false, true);
         if running.is_some_and(|g| g.elevated) && !is_elevated() {
-            add(root, ID_ADMIN, "Перезапустить от администратора", false, true);
+            add(
+                root,
+                ID_ADMIN,
+                "Перезапустить от администратора",
+                false,
+                true,
+            );
         }
         add(root, ID_EXIT, "Выход", false, true);
 
         let mut at = POINT::default();
         let _ = GetCursorPos(&mut at);
         let _ = SetForegroundWindow(hwnd); // иначе меню не закроется щелчком мимо
-        let id = TrackPopupMenu(root, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, None, hwnd, None).0 as usize;
+        let id = TrackPopupMenu(
+            root,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            at.x,
+            at.y,
+            None,
+            hwnd,
+            None,
+        )
+        .0 as usize;
         let _ = DestroyMenu(root);
         id
     };
@@ -230,7 +321,11 @@ fn menu(hwnd: HWND) {
             app::change(&cfg, &commands, |c| c.lang = LANGS[id - ID_LANG].0.into());
         }
         id if (ID_MIC..=ID_MIC + mics.len()).contains(&id) => {
-            let mic = if id == ID_MIC { String::new() } else { mics[id - ID_MIC - 1].id.clone() };
+            let mic = if id == ID_MIC {
+                String::new()
+            } else {
+                mics[id - ID_MIC - 1].id.clone()
+            };
             app::change(&cfg, &commands, |c| c.mic = mic);
         }
         _ => {}
@@ -238,7 +333,10 @@ fn menu(hwnd: HWND) {
 }
 
 pub fn key_text(key: &str) -> String {
-    key.replace("ALT-", "Alt+").replace("CTRL-", "Ctrl+").replace("SHIFT-", "Shift+").replace("BUTTON", "Мышь ")
+    key.replace("ALT-", "Alt+")
+        .replace("CTRL-", "Ctrl+")
+        .replace("SHIFT-", "Shift+")
+        .replace("BUTTON", "Мышь ")
 }
 
 fn exit(hwnd: HWND) {
@@ -249,7 +347,14 @@ fn exit(hwnd: HWND) {
 
 fn open(path: &std::path::Path) {
     unsafe {
-        ShellExecuteW(None, w!("open"), &HSTRING::from(path.as_os_str()), None, None, SW_SHOWNORMAL);
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(path.as_os_str()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        );
     }
 }
 
@@ -259,7 +364,10 @@ fn add_folder(cfg: &Shared, commands: &Sender<Command>) {
     let errors = app::install_everywhere(&mut c, std::slice::from_ref(&dir));
     if errors.is_empty() {
         app::change(cfg, commands, |now| now.games = c.games);
-        message("Аддон установлен. Если игра запущена, перезапустите её.", false);
+        message(
+            "Аддон установлен. Если игра запущена, перезапустите её.",
+            false,
+        );
     } else {
         message(&errors.join("\n"), true);
     }
@@ -272,7 +380,10 @@ fn watch_updates() {
         loop {
             std::thread::sleep(Duration::from_secs(60));
             if let Ok(Some(u)) = net::check_update() {
-                notify(&format!("Вышла версия {}. Чтобы обновить, нажмите на значок и выберите «Проверить обновления».", u.version));
+                notify(&format!(
+                    "Вышла версия {}. Чтобы обновить, нажмите на значок и выберите «Проверить обновления».",
+                    u.version
+                ));
             }
             std::thread::sleep(Duration::from_secs(24 * 3600));
         }
@@ -282,14 +393,27 @@ fn watch_updates() {
 fn update_by_hand() {
     match net::check_update() {
         Err(e) => message(&e, true),
-        Ok(None) => message(&format!("У вас последняя версия: {}", env!("CARGO_PKG_VERSION")), false),
+        Ok(None) => message(
+            &format!("У вас последняя версия: {}", env!("CARGO_PKG_VERSION")),
+            false,
+        ),
         Ok(Some(u)) => {
             let text = format!("Вышла версия {}. Установить её сейчас?", u.version);
-            if ask("Доступно обновление", &text, &[(1, "Обновить"), (2, "Не сейчас")]) != 1 {
+            if ask(
+                "Доступно обновление",
+                &text,
+                &[(1, "Обновить"), (2, "Не сейчас")],
+            ) != 1
+            {
                 return;
             }
             let done = net::download(&u.url, &setup::update_file(), Some(&u.sha256), &|_, _| {})
-                .and_then(|_| std::process::Command::new(setup::update_file()).arg("--update").spawn().map_err(|e| e.to_string()));
+                .and_then(|_| {
+                    std::process::Command::new(setup::update_file())
+                        .arg("--update")
+                        .spawn()
+                        .map_err(|e| e.to_string())
+                });
             if let Err(e) = done {
                 message(&e, true);
             }
@@ -300,7 +424,11 @@ fn update_by_hand() {
 // ---------------------------------------------------------------- диалоги
 
 pub fn message(text: &str, error: bool) {
-    let icon = if error { MB_ICONWARNING } else { MB_ICONINFORMATION };
+    let icon = if error {
+        MB_ICONWARNING
+    } else {
+        MB_ICONINFORMATION
+    };
     unsafe {
         MessageBoxW(None, &wide(text), TITLE, MB_OK | MB_SETFOREGROUND | icon);
     }
@@ -310,8 +438,14 @@ pub fn message(text: &str, error: bool) {
 pub fn ask(heading: &str, text: &str, buttons: &[(i32, &str)]) -> i32 {
     let (heading, text) = (wide(heading), wide(text));
     let labels: Vec<HSTRING> = buttons.iter().map(|b| wide(b.1)).collect();
-    let buttons: Vec<TASKDIALOG_BUTTON> =
-        buttons.iter().zip(&labels).map(|(b, l)| TASKDIALOG_BUTTON { nButtonID: b.0 + 100, pszButtonText: PCWSTR(l.as_ptr()) }).collect();
+    let buttons: Vec<TASKDIALOG_BUTTON> = buttons
+        .iter()
+        .zip(&labels)
+        .map(|(b, l)| TASKDIALOG_BUTTON {
+            nButtonID: b.0 + 100,
+            pszButtonText: PCWSTR(l.as_ptr()),
+        })
+        .collect();
     let config = TASKDIALOGCONFIG {
         cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
         dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT,
@@ -357,28 +491,56 @@ const DLG_OTHER: i32 = 120;
 struct InstallDialog<'a> {
     games: HSTRING,
     options: &'a mut Options,
+    title_font: HFONT,
+}
+
+impl Drop for InstallDialog<'_> {
+    fn drop(&mut self) {
+        if !self.title_font.0.is_null() {
+            unsafe {
+                let _ = DeleteObject(HGDIOBJ(self.title_font.0));
+            }
+        }
+    }
 }
 
 impl InstallDialog<'_> {
     fn checks(&mut self) -> [(i32, &mut bool); 3] {
         let o = &mut *self.options;
-        [(DLG_AUTOSTART, &mut o.autostart), (DLG_START_MENU, &mut o.start_menu), (DLG_DESKTOP, &mut o.desktop)]
+        [
+            (DLG_AUTOSTART, &mut o.autostart),
+            (DLG_START_MENU, &mut o.start_menu),
+            (DLG_DESKTOP, &mut o.desktop),
+        ]
     }
 }
 
 /// Окно установки; галочки читает из `options` и туда же пишет.
 pub fn ask_install(games: &str, options: &mut Options) -> Answer {
-    let mut dialog = InstallDialog { games: wide(games), options };
+    let mut dialog = InstallDialog {
+        games: wide(games),
+        options,
+        title_font: HFONT::default(),
+    };
     let result = unsafe {
         let instance = HINSTANCE(GetModuleHandleW(None).unwrap_or_default().0);
-        DialogBoxParamW(Some(instance), PCWSTR(DLG_INSTALL as _), None, Some(install_proc), LPARAM(&mut dialog as *mut InstallDialog as isize))
+        DialogBoxParamW(
+            Some(instance),
+            PCWSTR(DLG_INSTALL as _),
+            None,
+            Some(install_proc),
+            LPARAM(&mut dialog as *mut InstallDialog as isize),
+        )
     };
     match result as i32 {
         r if r == IDOK.0 => Answer::Install,
         DLG_OTHER => Answer::OtherFolder,
         r => {
             if r != IDCANCEL.0 {
-                log(&format!("окно установки: {r}, {}", windows::core::Error::from_thread()));
+                log(&format!(
+                    "окно установки: {r}, {}",
+                    windows::core::Error::from_thread()
+                ));
             }
             Answer::Cancel
         }
@@ -398,10 +560,22 @@ unsafe extern "system" fn install_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARA
                 // Заголовок тем же шрифтом, но крупнее.
                 let font = HGDIOBJ(SendMessageW(hwnd, WM_GETFONT, None, None).0 as _);
                 let mut f = LOGFONTW::default();
-                if GetObjectW(font, size_of::<LOGFONTW>() as i32, Some(&mut f as *mut _ as _)) > 0 {
+                if GetObjectW(
+                    font,
+                    size_of::<LOGFONTW>() as i32,
+                    Some(&mut f as *mut _ as _),
+                ) > 0
+                {
                     f.lfHeight = f.lfHeight * 4 / 3;
                     let big = CreateFontIndirectW(&f);
-                    SendDlgItemMessageW(hwnd, DLG_HEADING, WM_SETFONT, WPARAM(big.0 as usize), LPARAM(1));
+                    dialog.title_font = big;
+                    SendDlgItemMessageW(
+                        hwnd,
+                        DLG_HEADING,
+                        WM_SETFONT,
+                        WPARAM(big.0 as usize),
+                        LPARAM(1),
+                    );
                 }
                 1
             }
@@ -446,7 +620,12 @@ impl Progress {
 
 /// Выполняет работу в другом потоке, показывая полосу. Закрыть окно до конца нельзя.
 pub fn with_progress<T: Send>(heading: &str, work: impl FnOnce(&Progress) -> T + Send) -> T {
-    let progress = Progress { text: Mutex::new(" ".into()), percent: Mutex::new(None), marquee: AtomicBool::new(true), done: AtomicBool::new(false) };
+    let progress = Progress {
+        text: Mutex::new(" ".into()),
+        percent: Mutex::new(None),
+        marquee: AtomicBool::new(true),
+        done: AtomicBool::new(false),
+    };
     let heading = wide(heading);
     std::thread::scope(|s| {
         let job = s.spawn(|| {
@@ -476,9 +655,17 @@ pub fn with_progress<T: Send>(heading: &str, work: impl FnOnce(&Progress) -> T +
     })
 }
 
-unsafe extern "system" fn progress_proc(hwnd: HWND, msg: TASKDIALOG_NOTIFICATIONS, _: WPARAM, _: LPARAM, data: isize) -> HRESULT {
+unsafe extern "system" fn progress_proc(
+    hwnd: HWND,
+    msg: TASKDIALOG_NOTIFICATIONS,
+    _: WPARAM,
+    _: LPARAM,
+    data: isize,
+) -> HRESULT {
     let p = unsafe { &*(data as *const Progress) };
-    let send = |m: TASKDIALOG_MESSAGES, w: usize, l: isize| unsafe { SendMessageW(hwnd, m.0 as u32, Some(WPARAM(w)), Some(LPARAM(l))) };
+    let send = |m: TASKDIALOG_MESSAGES, w: usize, l: isize| unsafe {
+        SendMessageW(hwnd, m.0 as u32, Some(WPARAM(w)), Some(LPARAM(l)))
+    };
     match msg {
         TDN_CREATED => {
             send(TDM_ENABLE_BUTTON, IDCLOSE.0 as usize, 0);
@@ -496,7 +683,11 @@ unsafe extern "system" fn progress_proc(hwnd: HWND, msg: TASKDIALOG_NOTIFICATION
                 text += &format!(" {n}%");
             }
             let text = wide(&text);
-            send(TDM_UPDATE_ELEMENT_TEXT, TDE_CONTENT.0 as usize, text.as_ptr() as isize);
+            send(
+                TDM_UPDATE_ELEMENT_TEXT,
+                TDE_CONTENT.0 as usize,
+                text.as_ptr() as isize,
+            );
             if p.marquee.swap(percent.is_none(), Relaxed) != percent.is_none() {
                 send(TDM_SET_MARQUEE_PROGRESS_BAR, percent.is_none() as usize, 0);
                 send(TDM_SET_PROGRESS_BAR_MARQUEE, percent.is_none() as usize, 0);
@@ -520,14 +711,18 @@ pub fn pick_game() -> Option<PathBuf> {
         if let Some(found) = dir.ancestors().take(3).find(|d| game::is_client(d)) {
             return Some(found.to_path_buf());
         }
-        message("В этой папке нет клиента World of Warcraft 3.3.5a. Выберите папку, где лежит Wow.exe.", true);
+        message(
+            "В этой папке нет клиента World of Warcraft 3.3.5a. Выберите папку, где лежит Wow.exe.",
+            true,
+        );
     }
 }
 
 fn pick_folder() -> Res<PathBuf> {
     let show = || -> windows::core::Result<PathBuf> {
         unsafe {
-            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            let dialog: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
             dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
             dialog.SetTitle(w!("Папка World of Warcraft 3.3.5a (где лежит Wow.exe)"))?;
             dialog.Show(None)?;

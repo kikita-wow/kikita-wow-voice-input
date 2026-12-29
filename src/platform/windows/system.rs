@@ -17,19 +17,34 @@ use super::wide;
 use crate::game;
 use crate::platform::RunningGame;
 
-pub fn init_thread() {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+struct ComThread(bool);
+impl Drop for ComThread {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
     }
+}
+thread_local! {
+    static COM_THREAD: ComThread = ComThread(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() });
+}
+pub fn init_thread() {
+    // Initialize once per worker and balance the successful call at thread exit.
+    COM_THREAD.with(|_| {});
 }
 
 pub fn local_time() -> String {
     let t = unsafe { GetLocalTime() };
-    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+    )
 }
 
 pub fn data_dir() -> PathBuf {
-    known_folder(&FOLDERID_LocalAppData).unwrap_or_else(std::env::temp_dir).join("KikitaWoWVoice")
+    known_folder(&FOLDERID_LocalAppData)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("KikitaWoWVoice")
 }
 
 fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
@@ -51,18 +66,37 @@ pub fn file_version(exe: &Path) -> Option<(u16, u16, u16)> {
         let mut data = vec![0u8; size as usize];
         GetFileVersionInfoW(&name, None, size, data.as_mut_ptr() as _).ok()?;
         let (mut info, mut len) = (std::ptr::null_mut(), 0);
-        if !VerQueryValueW(data.as_ptr() as _, windows::core::w!("\\"), &mut info, &mut len).as_bool() || info.is_null() {
+        if !VerQueryValueW(
+            data.as_ptr() as _,
+            windows::core::w!("\\"),
+            &mut info,
+            &mut len,
+        )
+        .as_bool()
+            || info.is_null()
+        {
             return None;
         }
         let v = &*(info as *const VS_FIXEDFILEINFO);
-        Some(((v.dwFileVersionMS >> 16) as u16, v.dwFileVersionMS as u16, (v.dwFileVersionLS >> 16) as u16))
+        Some((
+            (v.dwFileVersionMS >> 16) as u16,
+            v.dwFileVersionMS as u16,
+            (v.dwFileVersionLS >> 16) as u16,
+        ))
     }
 }
 
 /// Программам без манифеста Windows подменяет запись в Program Files на эту папку.
 pub fn redirected(dir: &Path) -> Option<PathBuf> {
-    let inner: PathBuf = dir.components().skip_while(|c| !matches!(c, std::path::Component::Normal(_))).collect();
-    Some(known_folder(&FOLDERID_LocalAppData)?.join("VirtualStore").join(inner))
+    let inner: PathBuf = dir
+        .components()
+        .skip_while(|c| !matches!(c, std::path::Component::Normal(_)))
+        .collect();
+    Some(
+        known_folder(&FOLDERID_LocalAppData)?
+            .join("VirtualStore")
+            .join(inner),
+    )
 }
 
 // ---------------------------------------------------------------- процессы
@@ -79,13 +113,25 @@ impl Drop for Owned {
 fn processes() -> Vec<(u32, String)> {
     let mut out = Vec::new();
     unsafe {
-        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return out;
+        };
         let snapshot = Owned(snapshot);
-        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut e = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
         let mut more = Process32FirstW(snapshot.0, &mut e).is_ok();
         while more {
-            let len = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
-            out.push((e.th32ProcessID, String::from_utf16_lossy(&e.szExeFile[..len])));
+            let len = e
+                .szExeFile
+                .iter()
+                .position(|c| *c == 0)
+                .unwrap_or(e.szExeFile.len());
+            out.push((
+                e.th32ProcessID,
+                String::from_utf16_lossy(&e.szExeFile[..len]),
+            ));
             more = Process32NextW(snapshot.0, &mut e).is_ok();
         }
     }
@@ -97,8 +143,17 @@ fn exe_of(pid: u32) -> Option<(Owned, PathBuf)> {
         let process = Owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
         let mut buf = vec![0u16; 32768];
         let mut len = buf.len() as u32;
-        QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).ok()?;
-        Some((process, PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]))))
+        QueryFullProcessImageNameW(
+            process.0,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .ok()?;
+        Some((
+            process,
+            PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])),
+        ))
     }
 }
 
@@ -130,7 +185,11 @@ fn inspect(pid: u32) -> Option<RunningGame> {
         return None;
     }
     // Токен чужого процесса с повышенными правами обычной программе не откроют.
-    Some(RunningGame { pid, dir: dir.to_path_buf(), elevated: elevated(process.0).unwrap_or(true) })
+    Some(RunningGame {
+        pid,
+        dir: dir.to_path_buf(),
+        elevated: elevated(process.0).unwrap_or(true),
+    })
 }
 
 fn elevated(process: HANDLE) -> Option<bool> {
@@ -140,7 +199,14 @@ fn elevated(process: HANDLE) -> Option<bool> {
         let token = Owned(token);
         let (mut info, mut len) = (TOKEN_ELEVATION::default(), 0);
         let size = size_of::<TOKEN_ELEVATION>() as u32;
-        GetTokenInformation(token.0, TokenElevation, Some(&mut info as *mut _ as _), size, &mut len).ok()?;
+        GetTokenInformation(
+            token.0,
+            TokenElevation,
+            Some(&mut info as *mut _ as _),
+            size,
+            &mut len,
+        )
+        .ok()?;
         Some(info.TokenIsElevated != 0)
     }
 }
@@ -151,10 +217,20 @@ pub fn is_elevated() -> bool {
 
 /// Завершает программы, запущенные из этого файла, кроме нас самих.
 pub fn stop_running(exe: &Path) {
-    let name = exe.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    let name = exe
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
     let own = std::process::id();
-    for (pid, _) in processes().into_iter().filter(|(pid, n)| *pid != own && n.to_lowercase() == name) {
-        let same = exe_of(pid).is_some_and(|(_, p)| p.to_string_lossy().eq_ignore_ascii_case(&exe.to_string_lossy()));
+    for (pid, _) in processes()
+        .into_iter()
+        .filter(|(pid, n)| *pid != own && n.to_lowercase() == name)
+    {
+        let same = exe_of(pid).is_some_and(|(_, p)| {
+            p.to_string_lossy()
+                .eq_ignore_ascii_case(&exe.to_string_lossy())
+        });
         if !same {
             continue;
         }
@@ -173,10 +249,18 @@ pub fn stop_running(exe: &Path) {
 /// Места, о которых знает система: запущенная игра, реестр, ярлыки.
 pub fn game_hints() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = running_game().map(|g| g.dir).into_iter().collect();
-    for key in ["SOFTWARE\\WOW6432Node\\Blizzard Entertainment\\World of Warcraft", "SOFTWARE\\Blizzard Entertainment\\World of Warcraft"] {
+    for key in [
+        "SOFTWARE\\WOW6432Node\\Blizzard Entertainment\\World of Warcraft",
+        "SOFTWARE\\Blizzard Entertainment\\World of Warcraft",
+    ] {
         out.extend(registry_string(HKEY_LOCAL_MACHINE, key, "InstallPath").map(PathBuf::from));
     }
-    let places = [&FOLDERID_Desktop, &FOLDERID_PublicDesktop, &FOLDERID_Programs, &FOLDERID_CommonPrograms];
+    let places = [
+        &FOLDERID_Desktop,
+        &FOLDERID_PublicDesktop,
+        &FOLDERID_Programs,
+        &FOLDERID_CommonPrograms,
+    ];
     let mut links = Vec::new();
     for place in places {
         if let Some(dir) = known_folder(place) {
@@ -204,19 +288,28 @@ pub fn create_link(link: &Path, target: &Path) -> windows::core::Result<()> {
     unsafe {
         let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         shell.SetPath(&HSTRING::from(target.as_os_str()))?;
-        shell.SetDescription(windows::core::w!("Голосовой ввод в чат World of Warcraft 3.3.5a"))?;
-        shell.cast::<IPersistFile>()?.Save(&HSTRING::from(link.as_os_str()), true)
+        shell.SetDescription(windows::core::w!(
+            "Голосовой ввод в чат World of Warcraft 3.3.5a"
+        ))?;
+        shell
+            .cast::<IPersistFile>()?
+            .Save(&HSTRING::from(link.as_os_str()), true)
     }
 }
 
 fn collect_links(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for path in entries.flatten().map(|e| e.path()) {
         if path.is_dir() {
             if depth > 0 {
                 collect_links(&path, depth - 1, out);
             }
-        } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+        } else if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+        {
             out.push(path);
         }
     }
@@ -225,7 +318,11 @@ fn collect_links(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 pub fn link_target(link: &Path) -> Option<PathBuf> {
     unsafe {
         let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
-        shell.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(link.as_os_str()), STGM_READ).ok()?;
+        shell
+            .cast::<IPersistFile>()
+            .ok()?
+            .Load(&HSTRING::from(link.as_os_str()), STGM_READ)
+            .ok()?;
         let mut buf = [0u16; 1024];
         shell.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
         let len = buf.iter().position(|c| *c == 0)?;
@@ -237,8 +334,13 @@ pub fn link_target(link: &Path) -> Option<PathBuf> {
 pub fn search_roots() -> Vec<PathBuf> {
     const DRIVE_FIXED: u32 = 3;
     let mask = unsafe { GetLogicalDrives() };
-    let drives = (0..26).filter(|i| mask & (1 << i) != 0).map(|i| format!("{}:\\", (b'A' + i as u8) as char));
-    drives.filter(|d| unsafe { GetDriveTypeW(&wide(d)) } == DRIVE_FIXED).map(PathBuf::from).collect()
+    let drives = (0..26)
+        .filter(|i| mask & (1 << i) != 0)
+        .map(|i| format!("{}:\\", (b'A' + i as u8) as char));
+    drives
+        .filter(|d| unsafe { GetDriveTypeW(&wide(d)) } == DRIVE_FIXED)
+        .map(PathBuf::from)
+        .collect()
 }
 
 // ---------------------------------------------------------------- реестр
@@ -247,7 +349,17 @@ pub fn registry_string(root: HKEY, key: &str, name: &str) -> Option<String> {
     let mut buf = vec![0u16; 2048];
     let mut len = (buf.len() * 2) as u32;
     unsafe {
-        RegGetValueW(root, &wide(key), &wide(name), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut len)).ok().ok()?;
+        RegGetValueW(
+            root,
+            &wide(key),
+            &wide(name),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr() as _),
+            Some(&mut len),
+        )
+        .ok()
+        .ok()?;
     }
     let end = buf.iter().position(|c| *c == 0)?;
     Some(String::from_utf16_lossy(&buf[..end]))
@@ -256,7 +368,15 @@ pub fn registry_string(root: HKEY, key: &str, name: &str) -> Option<String> {
 pub fn set_registry_string(key: &str, name: &str, value: &str) -> windows::core::Result<()> {
     let data: Vec<u16> = value.encode_utf16().chain([0]).collect();
     unsafe {
-        RegSetKeyValueW(HKEY_CURRENT_USER, &wide(key), &wide(name), REG_SZ.0, Some(data.as_ptr() as _), (data.len() * 2) as u32).ok()
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            &wide(key),
+            &wide(name),
+            REG_SZ.0,
+            Some(data.as_ptr() as _),
+            (data.len() * 2) as u32,
+        )
+        .ok()
     }
 }
 
@@ -265,7 +385,17 @@ pub fn registry_flag(key: &str, name: &str) -> Option<u8> {
     let mut buf = [0u8; 64];
     let mut len = buf.len() as u32;
     unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, &wide(key), &wide(name), RRF_RT_REG_BINARY, None, Some(buf.as_mut_ptr() as _), Some(&mut len)).ok().ok()?;
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &wide(key),
+            &wide(name),
+            RRF_RT_REG_BINARY,
+            None,
+            Some(buf.as_mut_ptr() as _),
+            Some(&mut len),
+        )
+        .ok()
+        .ok()?;
     }
     (len > 0).then_some(buf[0])
 }

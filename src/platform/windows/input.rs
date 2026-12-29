@@ -93,7 +93,10 @@ fn key_code(name: &str) -> Option<u32> {
         "NUMPADDIVIDE" => VK_DIVIDE,
         "NUMPADDECIMAL" => VK_DECIMAL,
         _ => {
-            if let Some(n) = name.strip_prefix("NUMPAD").and_then(|n| n.parse::<u32>().ok()) {
+            if let Some(n) = name
+                .strip_prefix("NUMPAD")
+                .and_then(|n| n.parse::<u32>().ok())
+            {
                 return (n < 10).then_some(VK_NUMPAD0.0 as u32 + n);
             }
             if let Some(n) = name.strip_prefix('F').and_then(|n| n.parse::<u32>().ok()) {
@@ -119,7 +122,11 @@ fn char_code(c: char) -> Option<u32> {
     const US: &str = "qwertyuiop[]asdfghjkl;'zxcvbnm,.";
     if let Some(i) = RU.chars().position(|r| r == c) {
         let us = US.as_bytes()[i] as char;
-        return if us.is_ascii_alphabetic() { Some(us.to_ascii_uppercase() as u32) } else { char_code(us) };
+        return if us.is_ascii_alphabetic() {
+            Some(us.to_ascii_uppercase() as u32)
+        } else {
+            char_code(us)
+        };
     }
     let fixed = match c {
         ';' => VK_OEM_1,
@@ -139,7 +146,11 @@ fn char_code(c: char) -> Option<u32> {
             let n = unsafe { GetKeyboardLayoutList(Some(&mut layouts)) } as usize;
             let mut units = [0u16; 2];
             let unit = c.encode_utf16(&mut units)[0];
-            return layouts[..n].iter().map(|l| unsafe { VkKeyScanExW(unit, *l) }).find(|r| *r != -1).map(|r| r as u32 & 0xFF);
+            return layouts[..n]
+                .iter()
+                .map(|l| unsafe { VkKeyScanExW(unit, *l) })
+                .find(|r| *r != -1)
+                .map(|r| r as u32 & 0xFF);
         }
     };
     Some(fixed.0 as u32)
@@ -151,7 +162,10 @@ fn char_code(c: char) -> Option<u32> {
 pub fn rehook() {
     let code = HOTKEY.load(Relaxed);
     let (keyboard, mouse) = HOOKS.get();
-    let is_mouse = matches!(VIRTUAL_KEY(code as u16), VK_MBUTTON | VK_XBUTTON1 | VK_XBUTTON2);
+    let is_mouse = matches!(
+        VIRTUAL_KEY(code as u16),
+        VK_MBUTTON | VK_XBUTTON1 | VK_XBUTTON2
+    );
     unsafe {
         let want = |on: bool, now: HHOOK, id, proc: HOOKPROC| match (on, now.is_invalid()) {
             (true, true) => SetWindowsHookExW(id, proc, None, 0).unwrap_or_else(|e| {
@@ -188,7 +202,13 @@ fn pid_of(window: HWND) -> u32 {
 }
 
 fn modifiers() -> u32 {
-    let held = |vk: VIRTUAL_KEY, bit| if unsafe { GetAsyncKeyState(vk.0 as i32) } < 0 { bit } else { 0 };
+    let held = |vk: VIRTUAL_KEY, bit| {
+        if unsafe { GetAsyncKeyState(vk.0 as i32) } < 0 {
+            bit
+        } else {
+            0
+        }
+    };
     held(VK_MENU, ALT) | held(VK_CONTROL, CTRL) | held(VK_SHIFT, SHIFT)
 }
 
@@ -210,7 +230,9 @@ fn key_event(vk: u32, down: bool) -> bool {
         }
         return true;
     }
-    let ours = down && modifiers() == hotkey & !0xFFFF && pid_of(unsafe { GetForegroundWindow() }) == GAME.load(Relaxed);
+    let ours = down
+        && modifiers() == hotkey & !0xFFFF
+        && pid_of(unsafe { GetForegroundWindow() }) == GAME.load(Relaxed);
     if ours {
         HELD.set(true);
         emit(true);
@@ -222,7 +244,9 @@ unsafe extern "system" fn keyboard_proc(code: i32, w: WPARAM, l: LPARAM) -> LRES
     if code == HC_ACTION as i32 {
         let k = unsafe { &*(l.0 as *const KBDLLHOOKSTRUCT) };
         let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-        if !(k.flags.contains(LLKHF_INJECTED) && !test_input(k.vkCode)) && (key_event(k.vkCode, down) || (down && TYPING.load(Relaxed))) {
+        if !(k.flags.contains(LLKHF_INJECTED) && !test_input(k.vkCode))
+            && (key_event(k.vkCode, down) || (down && TYPING.load(Relaxed)))
+        {
             return LRESULT(1);
         }
     }
@@ -232,7 +256,11 @@ unsafe extern "system" fn keyboard_proc(code: i32, w: WPARAM, l: LPARAM) -> LRES
 unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let m = unsafe { &*(l.0 as *const MSLLHOOKSTRUCT) };
-        let side = if m.mouseData >> 16 == 1 { VK_XBUTTON1 } else { VK_XBUTTON2 };
+        let side = if m.mouseData >> 16 == 1 {
+            VK_XBUTTON1
+        } else {
+            VK_XBUTTON2
+        };
         let event = match w.0 as u32 {
             WM_MBUTTONDOWN => Some((VK_MBUTTON, true)),
             WM_MBUTTONUP => Some((VK_MBUTTON, false)),
@@ -240,7 +268,9 @@ unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_XBUTTONUP => Some((side, false)),
             _ => None,
         };
-        if m.flags & LLMHF_INJECTED == 0 && event.is_some_and(|(vk, down)| key_event(vk.0 as u32, down)) {
+        if m.flags & LLMHF_INJECTED == 0
+            && event.is_some_and(|(vk, down)| key_event(vk.0 as u32, down))
+        {
             return LRESULT(1);
         }
     }
@@ -290,22 +320,55 @@ pub fn type_to_game(pid: u32, frame: &str) -> Res<()> {
 
 fn press(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     let scan = unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) } as u16;
-    input(vk, scan, if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) })
+    input(
+        vk,
+        scan,
+        if up {
+            KEYEVENTF_KEYUP
+        } else {
+            KEYBD_EVENT_FLAGS(0)
+        },
+    )
 }
 
 fn letters(s: &str) -> Vec<INPUT> {
-    let key = |b: u8, up| input(VIRTUAL_KEY(0), b as u16, if up { KEYEVENTF_UNICODE | KEYEVENTF_KEYUP } else { KEYEVENTF_UNICODE });
-    s.bytes().flat_map(|b| [key(b, false), key(b, true)]).collect()
+    let key = |b: u8, up| {
+        input(
+            VIRTUAL_KEY(0),
+            b as u16,
+            if up {
+                KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+            } else {
+                KEYEVENTF_UNICODE
+            },
+        )
+    };
+    s.bytes()
+        .flat_map(|b| [key(b, false), key(b, true)])
+        .collect()
 }
 
 fn input(vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
-    let ki = KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 };
-    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }
+    let ki = KEYBDINPUT {
+        wVk: vk,
+        wScan: scan,
+        dwFlags: flags,
+        time: 0,
+        dwExtraInfo: 0,
+    };
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki },
+    }
 }
 
 fn send(events: &[INPUT]) -> Res<()> {
     let sent = unsafe { SendInput(events, size_of::<INPUT>() as i32) } as usize;
-    if sent == events.len() { Ok(()) } else { Err("Windows не дала ввести текст в окно игры".into()) }
+    if sent == events.len() {
+        Ok(())
+    } else {
+        Err("Windows не дала ввести текст в окно игры".into())
+    }
 }
 
 #[cfg(test)]

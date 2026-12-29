@@ -25,7 +25,7 @@ local KV = {}
 KikitaWoWVoice = KV
 
 function KV.Print(text)
-	DEFAULT_CHAT_FRAME:AddMessage("|cFF7FBFFFKikita WoW Voice|r: " .. text)
+	DEFAULT_CHAT_FRAME:AddMessage("|cFF7FBFFFKikita WoW Voice Input|r: " .. text)
 end
 
 -- ---------------------------------------------------------------- кадр

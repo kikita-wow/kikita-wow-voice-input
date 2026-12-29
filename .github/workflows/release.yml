@@ -21,7 +21,7 @@ jobs:
         shell: pwsh
         run: |
           $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-          $toc = (Select-String -Path addon/KikitaWoWVoice/KikitaWoWVoice.toc -Pattern '^## Version: (.+)').Matches[0].Groups[1].Value.Trim()
+          $toc = (Select-String -Path addon/KikitaWoWVoiceInput/KikitaWoWVoiceInput.toc -Pattern '^## Version: (.+)').Matches[0].Groups[1].Value.Trim()
           if ($cargo -ne $toc) { throw "Cargo.toml $cargo, аддон $toc" }
           if ($env:GITHUB_REF -like 'refs/tags/*' -and $env:GITHUB_REF_NAME -ne "v$cargo") { throw "тег $env:GITHUB_REF_NAME, версия $cargo" }
       - run: uv run --no-project --with lupa python tests/addon_test.py

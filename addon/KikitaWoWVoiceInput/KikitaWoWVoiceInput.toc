@@ -1,10 +1,14 @@
 ## Interface: 30300
-## Title: Kikita WoW Voice
+## Title: Kikita WoW Voice Input
 ## Notes: Voice input for chat. Settings: /kiv
 ## Notes-ruRU: Голосовой ввод в чат. Настройки: /kiv
 ## Author: Kikita13
-## Version: 0.2.1
+## Version: 0.2.2
+## X-Kikita-ID: voice-input
+## X-Kikita-Settings-Version: 1
 ## SavedVariables: KikitaWoWVoiceDB
 State.lua
 Core.lua
+Lib/Json.lua
+Lib/SettingsIO.lua
 Settings.lua

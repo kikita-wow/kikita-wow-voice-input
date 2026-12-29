@@ -46,13 +46,23 @@ pub struct Worker {
 pub fn spawn(cfg: Shared, commands: Receiver<Command>) {
     std::thread::spawn(move || {
         platform::init_thread();
-        Worker { cfg, session: None, recording: None, next_model_try: Instant::now() }.run(commands);
+        Worker {
+            cfg,
+            session: None,
+            recording: None,
+            next_model_try: Instant::now(),
+        }
+        .run(commands);
     });
 }
 
 pub fn handler(tx: Sender<Command>) -> impl Fn(bool) + Send + Sync + 'static {
     move |down| {
-        let _ = tx.send(if down { Command::Press } else { Command::Release });
+        let _ = tx.send(if down {
+            Command::Press
+        } else {
+            Command::Release
+        });
     }
 }
 
@@ -78,7 +88,11 @@ impl Worker {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
-            if self.recording.as_ref().is_some_and(|(_, t)| t.elapsed() > MAX_SPEECH) {
+            if self
+                .recording
+                .as_ref()
+                .is_some_and(|(_, t)| t.elapsed() > MAX_SPEECH)
+            {
                 self.release();
             }
         }
@@ -111,7 +125,9 @@ impl Worker {
         if cfg.add_game(&g.dir) {
             // Этой папки при установке не нашли: ставим сейчас, заработает со следующего запуска.
             match game::install_addon(&g.dir) {
-                Ok(()) => platform::notify("Аддон установлен в новую папку игры. Перезапустите игру, чтобы он появился."),
+                Ok(()) => platform::notify(
+                    "Аддон установлен в новую папку игры. Перезапустите игру, чтобы он появился.",
+                ),
                 Err(e) => platform::notify(&e),
             }
             self.store(&cfg);
@@ -122,7 +138,12 @@ impl Worker {
                  Нажмите на значок правой кнопкой и выберите «Перезапустить от администратора».",
             );
         }
-        self.session = Some(Session { game: g, recognizer: None, mics: Vec::new(), state_written: Instant::now() });
+        self.session = Some(Session {
+            game: g,
+            recognizer: None,
+            mics: Vec::new(),
+            state_written: Instant::now(),
+        });
         self.next_model_try = Instant::now();
         self.write_state();
     }
@@ -139,7 +160,9 @@ impl Worker {
 
     /// Забирает настройки, изменённые в игре, и следит за подключением микрофонов.
     fn sync(&mut self) {
-        let Some(dir) = self.session.as_ref().map(|s| s.game.dir.clone()) else { return };
+        let Some(dir) = self.session.as_ref().map(|s| s.game.dir.clone()) else {
+            return;
+        };
         let mut cfg = self.config();
         if game::read_settings(&dir, &mut cfg) {
             log("настройки изменены в игре");
@@ -147,7 +170,9 @@ impl Worker {
             self.write_state();
         }
         let s = self.session.as_ref().unwrap();
-        if s.state_written.elapsed() > HEARTBEAT || platform::microphones().is_ok_and(|m| m != s.mics) {
+        if s.state_written.elapsed() > HEARTBEAT
+            || platform::microphones().is_ok_and(|m| m != s.mics)
+        {
             self.write_state();
         }
     }
@@ -180,7 +205,10 @@ impl Worker {
         let started = Instant::now();
         match speech::download_model(&|_, _| {}).and_then(|_| Recognizer::load()) {
             Ok(r) => {
-                log(&format!("модель загружена за {} мс", started.elapsed().as_millis()));
+                log(&format!(
+                    "модель загружена за {} мс",
+                    started.elapsed().as_millis()
+                ));
                 s.recognizer = Some(r);
             }
             Err(e) => {
@@ -207,7 +235,9 @@ impl Worker {
     }
 
     fn release(&mut self) {
-        let Some((recorder, started)) = self.recording.take() else { return };
+        let Some((recorder, started)) = self.recording.take() else {
+            return;
+        };
         let held = started.elapsed();
         std::thread::sleep(TAIL);
         let pcm = recorder.finish();
@@ -218,7 +248,11 @@ impl Worker {
         match self.recognize(pcm) {
             Ok(text) if text.is_empty() => self.tone(Tone::Error),
             Ok(text) => {
-                let kind = if self.config().auto_send { Kind::Send } else { Kind::Insert };
+                let kind = if self.config().auto_send {
+                    Kind::Send
+                } else {
+                    Kind::Insert
+                };
                 if let Err(e) = self.deliver(kind, &text) {
                     log(&e);
                     self.tone(Tone::Error);
@@ -234,7 +268,10 @@ impl Worker {
         // Сквозной тест подставляет запись из файла вместо живого микрофона.
         #[cfg(debug_assertions)]
         let pcm = match std::env::var_os("KWV_TEST_PCM").and_then(|f| std::fs::read(f).ok()) {
-            Some(b) => b.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect(),
+            Some(b) => b
+                .chunks_exact(4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .collect(),
             None => pcm,
         };
         if pcm.iter().all(|x| x.abs() < 1e-4) {
@@ -244,7 +281,11 @@ impl Worker {
         let recognizer = recognizer.ok_or("Модель распознавания ещё загружается")?;
         let started = Instant::now();
         let cfg = self.config();
-        let text = clean(&recognizer.transcribe(&pcm, &cfg.lang, &Words::for_lang(&cfg.words, &cfg.lang))?);
+        let text = clean(&recognizer.transcribe(
+            &pcm,
+            &cfg.lang,
+            &Words::for_lang(&cfg.words, &cfg.lang),
+        )?);
         // Сам текст в журнал не пишем: это личные разговоры.
         log(&format!(
             "речь {:.1} с, распознана за {} мс, букв: {}",

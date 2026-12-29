@@ -1,7 +1,7 @@
 # Аддон на Lua 5.1 с имитацией интерфейса игры: uv run --no-project --with lupa python tests/addon_test.py
 import sys, os
 from lupa import lua51
-A=os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','addon','KikitaWoWVoice')
+A=os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','addon','KikitaWoWVoiceInput')
 lua=lua51.LuaRuntime(encoding=None)
 lua.execute(rb'''
 sent={} errors={} binds={} focus=nil now=1700000000 reloaded=false combat=false said={}
@@ -102,4 +102,18 @@ ok('сохранено',ev('reloaded') and ev('KikitaWoWVoiceDB.key')==b'BUTTON4
 ok('слова сохранены',ev('KikitaWoWVoiceDB.words').decode()=='рдд, галдишоны',ev('KikitaWoWVoiceDB.words').decode())
 ex('frames={} said={}'); load(); ok('после перезагрузки новое',b'\xd0\x9c\xd1\x8b\xd1\x88\xd1\x8c 4' in ev('said[1]'))
 ex('frames={} said={} now=1700009999'); load(); ok('программа не запущена',b'FF5555' in ev('said[1]'))
-print('ВСЁ')
+before=ev('KikitaWoWVoiceDB.words')
+ex('api_export=KikitaWoWVoice.ExportSettings()')
+ok('API export excludes microphone',ev('api_export.mic') is None)
+ok('API registration',ev('KikitaAddonsRegistry["voice-input"].settingsVersion')==1)
+ex('api_plan,api_error=KikitaWoWVoice.PrepareImport({key="F9",words="imported",autoSend=false},1)')
+ok('API prepare without mutation',ev('api_plan~=nil') and ev('KikitaWoWVoiceDB.words')==before)
+ex('api_plan.apply()')
+ok('API import',ev('KikitaWoWVoiceDB.key')==b'F9' and ev('KikitaWoWVoiceDB.autoSend')==False and ev('KikitaWoWVoiceDB.words')==b'imported')
+ex('api_plan.rollback()')
+ok('API rollback',ev('KikitaWoWVoiceDB.words')==before)
+ex('bad_plan=KikitaWoWVoice.PrepareImport({key="F9"},2)')
+ok('API future schema rejected',ev('bad_plan') is None)
+ex('bad_plan=KikitaWoWVoice.PrepareImport({autoSend="yes"},1)')
+ok('API invalid type rejected',ev('bad_plan') is None)
+print('ALL VOICE TESTS PASSED')

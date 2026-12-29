@@ -1,4 +1,4 @@
-//! Кадр с текстом для аддона. Вторая половина: addon/KikitaWoWVoice/Core.lua.
+//! Кадр с текстом для аддона. Вторая половина: addon/KikitaWoWVoiceInput/Core.lua.
 
 pub const MARKER: &str = "#KV#";
 /// Больше за один раз не отправляем: это уже восемь сообщений чата подряд.
@@ -16,7 +16,10 @@ pub enum Kind {
 pub fn frame(kind: Kind, text: &str) -> String {
     let mut bytes = vec![kind as u8];
     bytes.extend_from_slice(clip(text, MAX_BYTES).as_bytes());
-    let sum = bytes.iter().enumerate().fold(0u32, |s, (i, b)| (s + *b as u32 * (i as u32 + 1)) % 65521);
+    let sum = bytes
+        .iter()
+        .enumerate()
+        .fold(0u32, |s, (i, b)| (s + *b as u32 * (i as u32 + 1)) % 65521);
     bytes.extend_from_slice(&(sum as u16).to_be_bytes());
     let mut out = String::with_capacity(bytes.len() * 2 + 2);
     out.push('Y');
@@ -30,8 +33,16 @@ pub fn frame(kind: Kind, text: &str) -> String {
 
 /// Убирает то, что чат WoW понял бы как разметку или команду.
 pub fn clean(text: &str) -> String {
-    let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).filter(|c| *c != '|').collect();
-    text.split_whitespace().collect::<Vec<_>>().join(" ").trim_start_matches('/').to_string()
+    let text: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .filter(|c| *c != '|')
+        .collect();
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_start_matches('/')
+        .to_string()
 }
 
 fn clip(text: &str, max: usize) -> &str {
@@ -51,7 +62,11 @@ mod tests {
         let f = frame(Kind::Send, "Привет, ёж! Hello 😀");
         assert!(f.bytes().all(|b| b.is_ascii_uppercase()));
         assert!(f.starts_with('Y') && f.ends_with('Z'));
-        assert!(f[1..f.len() - 1].bytes().all(|b| (b'A'..=b'P').contains(&b)));
+        assert!(
+            f[1..f.len() - 1]
+                .bytes()
+                .all(|b| (b'A'..=b'P').contains(&b))
+        );
     }
 
     #[test]

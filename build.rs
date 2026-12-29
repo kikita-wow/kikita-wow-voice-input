@@ -5,9 +5,11 @@ fn main() {
     winresource::WindowsResource::new()
         .set_icon("assets/icon.ico")
         .set_manifest_file("assets/app.manifest")
-        .append_rc_content(&std::fs::read_to_string("assets/install.rc").expect("assets/install.rc"))
-        .set("ProductName", "Kikita WoW Voice")
-        .set("FileDescription", "Kikita WoW Voice")
+        .append_rc_content(
+            &std::fs::read_to_string("assets/install.rc").expect("assets/install.rc"),
+        )
+        .set("ProductName", "Kikita WoW Voice Input")
+        .set("FileDescription", "Kikita WoW Voice Input")
         .compile()
         .expect("ресурсы Windows");
 }

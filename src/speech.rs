@@ -8,12 +8,21 @@ use sha2::{Digest, Sha256};
 use crate::config::home;
 use crate::{Res, log, net};
 
-const URL: &str = "https://github.com/kikita13/kikita-wow-voice/releases/download/v0.1.1/model-en-ru-uk.zip";
+const URL: &str =
+    "https://github.com/kikita13/kikita-wow-voice/releases/download/v0.1.1/model-en-ru-uk.zip";
 const ZIP_SHA256: &str = "d7d0a547895ea906c5d097cf2652017e4bff333a86b8d5abd2668c080be5d5d9";
 /// Имя, размер и сумма каждого файла в архиве.
 const FILES: [(&str, u64, &str); 2] = [
-    ("en-ru-uk.tzf", 38_257_705, "78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69"),
-    ("silero_vad.onnx", 2_204_103, "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"),
+    (
+        "en-ru-uk.tzf",
+        38_257_705,
+        "78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69",
+    ),
+    (
+        "silero_vad.onnx",
+        2_204_103,
+        "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
+    ),
 ];
 pub const RATE: u32 = 16_000;
 /// Сила подсказок. Подобрана на быстрой шумной речи: при 1.3 (как в tinyasr) редкие слова ещё
@@ -28,7 +37,9 @@ fn dir() -> PathBuf {
 
 /// Быстрая проверка по размеру; суммы сверяются один раз, при загрузке.
 pub fn model_ready() -> bool {
-    FILES.iter().all(|(name, size, _)| std::fs::metadata(dir().join(name)).is_ok_and(|m| m.len() == *size))
+    FILES
+        .iter()
+        .all(|(name, size, _)| std::fs::metadata(dir().join(name)).is_ok_and(|m| m.len() == *size))
 }
 
 pub fn download_model(progress: &dyn Fn(u64, u64)) -> Res<()> {
@@ -46,7 +57,9 @@ fn unpack(zip: &Path) -> Res<()> {
     let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
     for (name, _, sha) in FILES {
-        let mut from = archive.by_name(name).map_err(|e| format!("архив модели: {name}: {e}"))?;
+        let mut from = archive
+            .by_name(name)
+            .map_err(|e| format!("архив модели: {name}: {e}"))?;
         let tmp = dir().join(format!("{name}.part"));
         let mut to = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
         let mut hash = Sha256::new();
@@ -128,15 +141,24 @@ impl Words {
     pub fn parse(text: &str) -> Words {
         let mut words = Words::default();
         for item in text.split([',', ';', '\n']) {
-            let (heard, wanted) = item.split_once('=').map_or((None, item), |(h, w)| (Some(h), w));
+            let (heard, wanted) = item
+                .split_once('=')
+                .map_or((None, item), |(h, w)| (Some(h), w));
             let wanted = wanted.split_whitespace().collect::<Vec<_>>().join(" ");
             if wanted.is_empty() {
                 continue;
             }
-            let heard: Vec<String> = heard.unwrap_or("").split_whitespace().map(str::to_lowercase).collect();
+            let heard: Vec<String> = heard
+                .unwrap_or("")
+                .split_whitespace()
+                .map(str::to_lowercase)
+                .collect();
             // Без «=» слово заменяет само себя: модель любит заглавные там, где их не просили.
             let itself = || wanted.split(' ').map(str::to_lowercase).collect();
-            words.fixes.push((if heard.is_empty() { itself() } else { heard }, wanted.clone()));
+            words.fixes.push((
+                if heard.is_empty() { itself() } else { heard },
+                wanted.clone(),
+            ));
             if !words.hints.contains(&wanted) {
                 words.hints.push(wanted);
             }
@@ -148,7 +170,8 @@ impl Words {
     /// Сначала длинные: «голди шоны» важнее, чем «голди». Порядок равных сохраняется,
     /// поэтому запись игрока срабатывает раньше встроенной.
     fn sort(&mut self) {
-        self.fixes.sort_by_key(|(heard, _)| std::cmp::Reverse(heard.len()));
+        self.fixes
+            .sort_by_key(|(heard, _)| std::cmp::Reverse(heard.len()));
     }
 
     /// Меняет только целые слова; знаки вокруг и заглавная буква в начале фразы остаются.
@@ -160,7 +183,10 @@ impl Words {
         while i < words.len() {
             let hit = self.fixes.iter().find(|(heard, _)| {
                 words[i..].len() >= heard.len()
-                    && heard.iter().zip(&words[i..]).all(|(h, w)| w.trim_matches(edge).to_lowercase() == *h)
+                    && heard
+                        .iter()
+                        .zip(&words[i..])
+                        .all(|(h, w)| w.trim_matches(edge).to_lowercase() == *h)
             });
             let Some((heard, wanted)) = hit else {
                 out.push(words[i].to_string());
@@ -173,9 +199,18 @@ impl Words {
             let opens = i == 0 || words[i - 1].ends_with(['.', '!', '?', '…']);
             if opens && start.starts_with(char::is_uppercase) {
                 let mut c = wanted.chars();
-                wanted = c.next().into_iter().flat_map(char::to_uppercase).chain(c).collect();
+                wanted = c
+                    .next()
+                    .into_iter()
+                    .flat_map(char::to_uppercase)
+                    .chain(c)
+                    .collect();
             }
-            out.push(format!("{}{wanted}{}", &first[..first.len() - start.len()], &last[last.trim_end_matches(edge).len()..]));
+            out.push(format!(
+                "{}{wanted}{}",
+                &first[..first.len() - start.len()],
+                &last[last.trim_end_matches(edge).len()..]
+            ));
             i += heard.len();
         }
         out.join(" ")
@@ -183,7 +218,10 @@ impl Words {
 }
 
 fn without_comments(text: &str) -> String {
-    text.lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>().join("\n")
+    text.lines()
+        .filter(|l| !l.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]
@@ -194,14 +232,23 @@ mod tests {
     fn words_are_split_by_commas() {
         let w = Words::parse(" галдишоны, рдд ,, голди  Шоны = галдишоны\nЦЛК, = , x=");
         assert_eq!(w.hints, ["галдишоны", "рдд", "ЦЛК"]);
-        assert_eq!(w.fixes[0], (vec!["голди".to_string(), "шоны".into()], "галдишоны".to_string()));
+        assert_eq!(
+            w.fixes[0],
+            (
+                vec!["голди".to_string(), "шоны".into()],
+                "галдишоны".to_string()
+            )
+        );
         assert_eq!(Words::parse("  "), Words::default());
     }
 
     #[test]
     fn only_whole_words_are_replaced() {
         let w = Words::parse("голди = золото, голди шоны = галдишоны");
-        assert_eq!(w.fix("Голди шоны, есть голди? голдины"), "Галдишоны, есть золото? голдины");
+        assert_eq!(
+            w.fix("Голди шоны, есть голди? голдины"),
+            "Галдишоны, есть золото? голдины"
+        );
         assert_eq!(w.fix("«голди»"), "«золото»");
         assert_eq!(w.fix(""), "");
     }
@@ -209,14 +256,23 @@ mod tests {
     #[test]
     fn builtin_words_work_and_yield_to_the_player() {
         let w = Words::for_lang("цлк = Цитадель", "ru");
-        assert_eq!(w.fix("Нужен РДД в ЦЛК, говнакс"), "Нужен рдд в Цитадель, го в Накс");
+        assert_eq!(
+            w.fix("Нужен РДД в ЦЛК, говнакс"),
+            "Нужен рдд в Цитадель, го в Накс"
+        );
         assert_eq!(Words::for_lang("", "en"), Words::default());
-        assert_eq!(Words::for_lang("", "ru").fix("Кот спит, целый день дождь"), "Кот спит, целый день дождь");
+        assert_eq!(
+            Words::for_lang("", "ru").fix("Кот спит, целый день дождь"),
+            "Кот спит, целый день дождь"
+        );
     }
 
     #[test]
     fn hints_keep_the_players_spelling() {
         let w = Words::parse("галдишоны, ЦЛК, рдд");
-        assert_eq!(w.fix("Где мои Галдишоны? Галдишоны в цлк. РДД, го!"), "Где мои галдишоны? Галдишоны в ЦЛК. Рдд, го!");
+        assert_eq!(
+            w.fix("Где мои Галдишоны? Галдишоны в цлк. РДД, го!"),
+            "Где мои галдишоны? Галдишоны в ЦЛК. Рдд, го!"
+        );
     }
 }

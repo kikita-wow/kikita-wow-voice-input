@@ -36,15 +36,17 @@ compile_error!("Пока поддерживается только Windows: до
 
 // Файлы и процессы.
 pub use current::{
-    data_dir, file_version, game_hints, init_thread, is_elevated, local_time, redirected, running_game, search_roots,
+    data_dir, file_version, game_hints, init_thread, is_elevated, local_time, redirected,
+    running_game, search_roots,
 };
 // Звук.
 pub use current::{Recorder, microphones, play};
 // Клавиша и ввод в игру.
-pub use current::{set_hotkey, type_to_game};
 #[cfg(debug_assertions)]
 pub use current::install_to;
+pub use current::{set_hotkey, type_to_game};
 // Режимы запуска, окна, уведомления.
 pub use current::{
-    grant_and_install_addon, install_addon_elevated, notify, run_agent, run_installer, run_uninstall, run_update,
+    grant_and_install_addon, install_addon_elevated, install_managed, notify, run_agent,
+    run_installer, run_uninstall, run_update,
 };

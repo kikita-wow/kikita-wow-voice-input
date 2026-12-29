@@ -8,13 +8,30 @@ use crate::config::{Config, now, write_atomic};
 use crate::platform::{self, Microphone};
 use crate::{Res, log};
 
-const ADDON: &str = "KikitaWoWVoice";
-const FILES: [(&str, &str); 3] = [
-    ("KikitaWoWVoice.toc", include_str!("../addon/KikitaWoWVoice/KikitaWoWVoice.toc")),
-    ("Core.lua", include_str!("../addon/KikitaWoWVoice/Core.lua")),
-    ("Settings.lua", include_str!("../addon/KikitaWoWVoice/Settings.lua")),
+const ADDON: &str = "KikitaWoWVoiceInput";
+const FILES: [(&str, &str); 5] = [
+    (
+        "KikitaWoWVoiceInput.toc",
+        include_str!("../addon/KikitaWoWVoiceInput/KikitaWoWVoiceInput.toc"),
+    ),
+    (
+        "Core.lua",
+        include_str!("../addon/KikitaWoWVoiceInput/Core.lua"),
+    ),
+    (
+        "Settings.lua",
+        include_str!("../addon/KikitaWoWVoiceInput/Settings.lua"),
+    ),
+    (
+        "Lib/Json.lua",
+        include_str!("../addon/KikitaWoWVoiceInput/Lib/Json.lua"),
+    ),
+    (
+        "Lib/SettingsIO.lua",
+        include_str!("../addon/KikitaWoWVoiceInput/Lib/SettingsIO.lua"),
+    ),
 ];
-const STATE_STUB: &str = include_str!("../addon/KikitaWoWVoice/State.lua");
+const STATE_STUB: &str = include_str!("../addon/KikitaWoWVoiceInput/State.lua");
 /// Файлы прошлых версий аддона.
 const OBSOLETE: [&str; 1] = ["KikitaWoWVoice.lua"];
 
@@ -26,15 +43,23 @@ pub fn is_client(dir: &Path) -> bool {
     if !dir.join("Data").join("common.MPQ").is_file() {
         return false;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else { return false };
-    entries.flatten().map(|e| e.path()).filter(|p| has_ext(p, "exe")).any(|p| is_client_exe(&p))
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| has_ext(p, "exe"))
+        .any(|p| is_client_exe(&p))
 }
 
 /// exe самой игры, а не лаунчера рядом с ней.
 pub fn is_client_exe(exe: &Path) -> bool {
     match platform::file_version(exe) {
         Some(v) => v == VERSION,
-        None => exe.file_stem().is_some_and(|n| n.eq_ignore_ascii_case("wow")),
+        None => exe
+            .file_stem()
+            .is_some_and(|n| n.eq_ignore_ascii_case("wow")),
     }
 }
 
@@ -47,11 +72,19 @@ pub fn find_clients(known: &[PathBuf], budget: Duration) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
     let mut add = |dir: PathBuf| {
         let key = dir.to_string_lossy().to_lowercase();
-        if !found.iter().any(|f| f.to_string_lossy().to_lowercase() == key) && is_client(&dir) {
+        if !found
+            .iter()
+            .any(|f| f.to_string_lossy().to_lowercase() == key)
+            && is_client(&dir)
+        {
             found.push(dir);
         }
     };
-    known.iter().cloned().chain(platform::game_hints()).for_each(&mut add);
+    known
+        .iter()
+        .cloned()
+        .chain(platform::game_hints())
+        .for_each(&mut add);
     if found.is_empty() {
         scan(&platform::search_roots(), budget, &mut found);
     }
@@ -62,8 +95,15 @@ pub fn find_clients(known: &[PathBuf], budget: Duration) -> Vec<PathBuf> {
 fn scan(roots: &[PathBuf], budget: Duration, found: &mut Vec<PathBuf>) {
     const MAX_DEPTH: usize = 6;
     const SKIP: [&str; 9] = [
-        "windows", "$recycle.bin", "system volume information", "programdata", "node_modules", "winsxs", "appdata",
-        "windows.old", "recovery",
+        "windows",
+        "$recycle.bin",
+        "system volume information",
+        "programdata",
+        "node_modules",
+        "winsxs",
+        "appdata",
+        "windows.old",
+        "recovery",
     ];
     let started = Instant::now();
     let mut queue: VecDeque<(PathBuf, usize)> = roots.iter().map(|r| (r.clone(), 0)).collect();
@@ -83,11 +123,16 @@ fn scan(roots: &[PathBuf], budget: Duration, found: &mut Vec<PathBuf>) {
         if depth == MAX_DEPTH {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for e in entries.flatten() {
             // is_dir у file_type ложно для ссылок и junction: в них не ходим, чтобы не зациклиться
             let name = e.file_name().to_string_lossy().to_lowercase();
-            if e.file_type().is_ok_and(|t| t.is_dir()) && !name.starts_with('.') && !SKIP.contains(&name.as_str()) {
+            if e.file_type().is_ok_and(|t| t.is_dir())
+                && !name.starts_with('.')
+                && !SKIP.contains(&name.as_str())
+            {
                 queue.push_back((e.path(), depth + 1));
             }
         }
@@ -98,13 +143,26 @@ pub fn addon_dir(game: &Path) -> PathBuf {
     game.join("Interface").join("AddOns").join(ADDON)
 }
 
+pub fn managed_files(game: &Path) -> Vec<PathBuf> {
+    FILES
+        .iter()
+        .map(|(name, _)| addon_dir(game).join(name))
+        .chain(OBSOLETE.iter().map(|name| addon_dir(game).join(name)))
+        .chain([addon_dir(game).join("State.lua")])
+        .collect()
+}
+
 /// Ставит или обновляет аддон. Если в папку нельзя писать, просит права у системы.
 pub fn install_addon(game: &Path) -> Res<()> {
     match write_addon(game) {
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
             log(&format!("нет прав на {}, прошу у системы", game.display()));
             platform::install_addon_elevated(game)?;
-            if is_installed(game) { Ok(()) } else { Err(format!("Не удалось записать аддон в {}", game.display())) }
+            if is_installed(game) {
+                Ok(())
+            } else {
+                Err(format!("Не удалось записать аддон в {}", game.display()))
+            }
         }
         r => r.map_err(|e| format!("Не удалось записать аддон в {}: {e}", game.display())),
     }
@@ -114,6 +172,9 @@ pub fn write_addon(game: &Path) -> std::io::Result<()> {
     let dir = addon_dir(game);
     std::fs::create_dir_all(&dir)?;
     for (name, text) in FILES {
+        if let Some(parent) = dir.join(name).parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         let path = dir.join(name);
         if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
             std::fs::write(path, text)?;
@@ -130,7 +191,9 @@ pub fn write_addon(game: &Path) -> std::io::Result<()> {
 
 pub fn is_installed(game: &Path) -> bool {
     let dir = addon_dir(game);
-    FILES.iter().all(|(name, text)| std::fs::read_to_string(dir.join(name)).is_ok_and(|t| t == *text))
+    FILES
+        .iter()
+        .all(|(name, text)| std::fs::read_to_string(dir.join(name)).is_ok_and(|t| t == *text))
 }
 
 pub fn remove_addon(game: &Path) -> std::io::Result<()> {
@@ -144,17 +207,34 @@ pub fn remove_addon(game: &Path) -> std::io::Result<()> {
 
 /// Кладёт аддону действующие настройки и список микрофонов.
 pub fn write_state(game: &Path, cfg: &Config, mics: &[Microphone]) -> Res<()> {
-    write_atomic(&addon_dir(game).join("State.lua"), state_lua(cfg, mics, now()).as_bytes())
+    write_atomic(
+        &addon_dir(game).join("State.lua"),
+        state_lua(cfg, mics, now()).as_bytes(),
+    )
 }
 
 fn state_lua(cfg: &Config, mics: &[Microphone], written: i64) -> String {
-    let mut s = String::from("-- Пишет KikitaWoWVoice.exe, править руками бесполезно.\nKikitaWoWVoice_State = {\n");
+    let mut s = String::from(
+        "-- Пишет KikitaWoWVoice.exe, править руками бесполезно.\nKikitaWoWVoice_State = {\n",
+    );
     s += &format!("\twritten = {written},\n\tstamp = {},\n", cfg.stamp);
-    s += &format!("\tkey = {},\n\tmic = {},\n\tlang = {},\n", quote(&cfg.key), quote(&cfg.mic), quote(&cfg.lang));
+    s += &format!(
+        "\tkey = {},\n\tmic = {},\n\tlang = {},\n",
+        quote(&cfg.key),
+        quote(&cfg.mic),
+        quote(&cfg.lang)
+    );
     s += &format!("\twords = {},\n", quote(&cfg.words));
-    s += &format!("\tautoSend = {},\n\tsounds = {},\n\tmics = {{\n", cfg.auto_send, cfg.sounds);
+    s += &format!(
+        "\tautoSend = {},\n\tsounds = {},\n\tmics = {{\n",
+        cfg.auto_send, cfg.sounds
+    );
     for m in mics {
-        s += &format!("\t\t{{ id = {}, name = {} }},\n", quote(&m.id), quote(&m.name.replace('|', "/")));
+        s += &format!(
+            "\t\t{{ id = {}, name = {} }},\n",
+            quote(&m.id),
+            quote(&m.name.replace('|', "/"))
+        );
     }
     s + "\t},\n}\n"
 }
@@ -189,8 +269,19 @@ pub fn read_settings(game: &Path, cfg: &mut Config) -> bool {
 fn saved_variables(game: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for root in std::iter::once(game.to_path_buf()).chain(platform::redirected(game)) {
-        let Ok(accounts) = std::fs::read_dir(root.join("WTF").join("Account")) else { continue };
-        out.extend(accounts.flatten().map(|a| a.path().join("SavedVariables").join(format!("{ADDON}.lua"))));
+        let Ok(accounts) = std::fs::read_dir(root.join("WTF").join("Account")) else {
+            continue;
+        };
+        for account in accounts.flatten() {
+            for name in [ADDON, "KikitaWoWVoice"] {
+                out.push(
+                    account
+                        .path()
+                        .join("SavedVariables")
+                        .join(format!("{name}.lua")),
+                );
+            }
+        }
     }
     out.retain(|p| p.is_file());
     out
@@ -201,9 +292,18 @@ fn parse_saved(text: &str, base: &Config) -> Option<Config> {
     let body = text.split_once("KikitaWoWVoiceDB = {")?.1;
     // Клиент мог не дописать файл: без закрывающей скобки не верим.
     let body = &body[..body.rfind('}')?];
-    let mut c = Config { stamp: 0, ..base.clone() };
+    let mut c = Config {
+        stamp: 0,
+        ..base.clone()
+    };
     for line in body.lines() {
-        let Some((name, value)) = line.trim().strip_prefix("[\"").and_then(|l| l.split_once("\"] = ")) else { continue };
+        let Some((name, value)) = line
+            .trim()
+            .strip_prefix("[\"")
+            .and_then(|l| l.split_once("\"] = "))
+        else {
+            continue;
+        };
         let value = value.trim_end_matches(',');
         match name {
             "stamp" => c.stamp = value.parse::<f64>().ok()? as i64,
@@ -238,7 +338,10 @@ mod tests {
     #[test]
     fn reads_what_the_client_saves() {
         let c = parse_saved(SAVED, &Config::default()).unwrap();
-        assert_eq!((c.key.as_str(), c.lang.as_str(), c.auto_send, c.sounds), ("BUTTON4", "uk", false, true));
+        assert_eq!(
+            (c.key.as_str(), c.lang.as_str(), c.auto_send, c.sounds),
+            ("BUTTON4", "uk", false, true)
+        );
         assert_eq!(c.mic, "{0.0.1.00000000}.{ab\\c}");
         assert_eq!(c.words, "рдд, голди шоны = галдишоны");
         assert_eq!(c.stamp, 1_700_000_000);
@@ -256,7 +359,10 @@ mod tests {
         let sv = dir.join("WTF/Account/КТО-ТО/SavedVariables");
         std::fs::create_dir_all(&sv).unwrap();
         std::fs::write(sv.join("KikitaWoWVoice.lua"), SAVED).unwrap();
-        let mut cfg = Config { stamp: 1_600_000_000, ..Config::default() };
+        let mut cfg = Config {
+            stamp: 1_600_000_000,
+            ..Config::default()
+        };
         assert!(read_settings(&dir, &mut cfg));
         assert_eq!(cfg.key, "BUTTON4");
         assert!(!read_settings(&dir, &mut cfg));
