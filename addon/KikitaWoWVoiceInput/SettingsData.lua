@@ -39,9 +39,9 @@ end
 
 function KV.Greet()
     if KV.ProgramRunning() then
-        KV.Print("Голосовой ввод готов. Настройки: /kiv")
+        KV.Print("При загрузке интерфейса найдены данные Voice. Настройки: /kiv")
     else
-        KV.Print("|cFFFF5555Программа не запущена|r. Запустите KikitaWoWVoice.exe.")
+        KV.Print("Настройки: /kiv. Для записи запустите Voice в Kikita WoW или в отдельной программе.")
     end
 end
 
@@ -88,6 +88,7 @@ function KV.PrepareImport(data, schema)
     local old = KikitaWoWVoiceDB
     return {
         summary = "Voice: клавиши, каналы, язык и параметры записи. Микрофон этого ПК сохраняется.",
+        requiresReload = true,
         apply = function() KV.SaveSettings(normalized, false); return true end,
         rollback = function() KikitaWoWVoiceDB = old; KV.LoadSettings(); return true end,
     }

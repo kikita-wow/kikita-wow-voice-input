@@ -66,7 +66,7 @@ pub fn start(pid: u32) -> mpsc::Sender<String> {
             let mut foreground_pid = 0;
             GetWindowThreadProcessId(fg, Some(&mut foreground_pid));
             let mut rect = RECT::default();
-            if text.is_empty() || foreground_pid != pid || GetWindowRect(fg, &mut rect).is_err() {
+            if foreground_pid != pid || GetWindowRect(fg, &mut rect).is_err() {
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 continue;
             }
@@ -109,7 +109,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             rect.top += 8;
             rect.bottom -= 8;
             TEXT.with(|t| {
-                let mut text: Vec<u16> = format!("Распознавание\n{}", t.borrow())
+                let mut text: Vec<u16> = format!("Запись\n{}", t.borrow())
                     .encode_utf16()
                     .collect();
                 DrawTextW(

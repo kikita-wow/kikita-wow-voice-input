@@ -98,6 +98,13 @@ function U.TextArea(p,w,a,b,v,cb)
     local f=CreateFrame("Frame",nil,p); f.editBox=CreateFrame("EditBox",nil,f)
     f.editBox.text=v; f.change=cb; return f
 end
+function U.Scroll(p,w,h)
+    local f=CreateFrame("Frame",nil,p)
+    f.scroll=CreateFrame("ScrollFrame",nil,f)
+    function f:SetContent(c) self.content=c end
+    function f:SyncScroll() end
+    return f
+end
 KikitaSettingsIO={OpenTransfer=function(i,id) transfer={i,id} end}
 '''.encode())
 
@@ -117,13 +124,14 @@ local K=KikitaWoWVoice
 assert(K.Settings.key=="BUTTON4" and K.Settings.mic=="local" and K.Settings.mode=="hold")
 assert(K.BindingMap(K.Settings.bindings,K.Settings.key).CURRENT=="BUTTON4")
 local choices=K.ChannelChoices()
-assert(#choices==6)
+assert(#choices==12)
+assert(K.ChannelReason("PARTY")=="Нет группы")
 assert(K.ResolveChannel("C"..("Общий"):gsub(".",function(c) return ("%02X"):format(c:byte()) end)).target==2)
 triples=true
 assert(#K.ChannelChoices()==#choices)
 assert(not K.ResolveChannel("PARTY") and not K.ResolveChannel("GUILD"))
 party,raid,guild,leader,bg=2,5,true,true,true
-assert(#K.ChannelChoices()==12)
+assert(#K.ChannelChoices()==12 and not K.ChannelReason("PARTY"))
 assert(K.ResolveChannel("RAID_WARNING").kind=="RAID_WARNING")
 assert(K.ResolveChannel("OFFICER").kind=="OFFICER")
 assert(not K.ResolveChannel("WHISPER"))

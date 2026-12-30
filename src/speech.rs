@@ -152,11 +152,12 @@ impl Live {
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let thread = std::thread::spawn(move || {
+            // Индикатор появляется сразу, ещё до первого фрагмента речи.
+            let preview = overlay.then(|| crate::platform::preview(pid));
             let mut session = tinyasr::Session::new(&model.0, &lang, Default::default())?;
             let hints = Words::for_lang(&words, &lang);
             let phrases: Vec<&str> = hints.hints.iter().map(String::as_str).collect();
             session.set_context_phrases(&phrases, HINT_SCORE);
-            let preview = overlay.then(|| crate::platform::preview(pid));
             let (mut offset, mut committed) = (0, Vec::<tinyasr::Word>::new());
             let mut last = String::new();
             while !flag.load(Ordering::Relaxed) {

@@ -84,10 +84,17 @@ local function available(route)
     end
     return true
 end
+function KV.ChannelReason(route)
+    if available(route) then return nil end
+    return ({ PARTY = "Нет группы", RAID = "Нет рейда", RAID_WARNING = "Нужны права лидера или помощника",
+        GUILD = "Нет гильдии", OFFICER = "Нет гильдии", BATTLEGROUND = "Нет активного поля боя" })[route]
+        or "Канал недоступен"
+end
 function KV.ChannelChoices()
     local out, custom = {}, joined()
     for _, route in ipairs(order) do
-        if available(route) then out[#out + 1] = { value = route, label = labels[route] } end
+        local reason = KV.ChannelReason(route)
+        out[#out + 1] = { value = route, label = labels[route], reason = reason }
     end
     local names = {}
     for route in pairs(custom) do names[#names + 1] = route end

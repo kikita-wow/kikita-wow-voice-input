@@ -324,36 +324,65 @@ fn saved_variables(game: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Разбирает файл, который пишет сам клиент: по одному полю на строку.
+// Пропускает строку или таблицу, учитывая вложенные таблицы и экранирование.
+fn value_end(s: &str, start: usize) -> Option<usize> {
+    let b = s.as_bytes();
+    let first = *b.get(start)?;
+    if first == b'"' || first == b'\'' {
+        let mut i = start + 1;
+        while i < b.len() {
+            if b[i] == b'\\' { i += 2; continue; }
+            if b[i] == first { return Some(i + 1); }
+            i += 1;
+        }
+        return None;
+    }
+    if first == b'{' {
+        let mut depth = 1;
+        let mut i = start + 1;
+        while i < b.len() {
+            match b[i] {
+                b'"' | b'\'' => { i = value_end(s, i)?; continue; }
+                b'{' => depth += 1,
+                b'}' => { depth -= 1; if depth == 0 { return Some(i + 1); } }
+                _ => {}
+            }
+            i += 1;
+        }
+        return None;
+    }
+    let end = s[start..].find(|c: char| c == ',' || c == '}' || c.is_whitespace())
+        .map_or(s.len(), |n| start + n);
+    (end > start).then_some(end)
+}
+
+/// Разбирает только поля корневой таблицы. Незавершённый файл откладывается.
 fn parse_saved(text: &str, base: &Config) -> Option<Config> {
     let body = text.split_once("KikitaWoWVoiceDB = {")?.1;
-    // Клиент мог не дописать файл: без закрывающей скобки не верим.
-    let body = &body[..body.rfind('}')?];
+    let root = format!("{{{body}");
+    value_end(&root, 0)?;
     let mut c = Config {
         stamp: 0,
         ..base.clone()
     };
-    for line in body.lines() {
-        let Some((name, value)) = line
-            .trim()
-            .strip_prefix("[\"")
-            .and_then(|l| l.split_once("\"] = "))
-        else {
-            continue;
-        };
-        let value = value.trim_end_matches(',');
+    let mut rest = body.trim_start();
+    while !rest.starts_with('}') {
+        let (name, value) = rest.strip_prefix("[\"")?.split_once("\"] = ")?;
+        let end = value_end(value, 0)?;
+        let field = &value[..end];
+        rest = value[end..].trim_start().strip_prefix(',').unwrap_or(&value[end..]).trim_start();
         match name {
-            "stamp" => c.stamp = value.parse::<f64>().ok()? as i64,
-            "key" => c.key = unquote(value)?,
-            "mic" => c.mic = unquote(value)?,
-            "lang" => c.lang = unquote(value)?,
-            "words" => c.words = unquote(value)?,
-            "autoSend" => c.auto_send = value == "true",
-            "sounds" => c.sounds = value == "true",
-            "overlay" => c.overlay = value == "true",
-            "mode" => c.mode = unquote(value)?,
-            "bindings" => c.bindings = unquote(value)?,
-            "whisperTarget" => c.whisper_target = unquote(value)?,
+            "stamp" => c.stamp = field.parse::<f64>().ok()? as i64,
+            "key" => c.key = unquote(field)?,
+            "mic" => c.mic = unquote(field)?,
+            "lang" => c.lang = unquote(field)?,
+            "words" => c.words = unquote(field)?,
+            "autoSend" => c.auto_send = field == "true",
+            "sounds" => c.sounds = field == "true",
+            "overlay" => c.overlay = field == "true",
+            "mode" => c.mode = unquote(field)?,
+            "bindings" => c.bindings = unquote(field)?,
+            "whisperTarget" => c.whisper_target = unquote(field)?,
             _ => {}
         }
     }
@@ -365,7 +394,9 @@ fn unquote(s: &str) -> Option<String> {
     let mut out = String::new();
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
-        out.push(if c == '\\' { chars.next()? } else { c });
+        out.push(if c == '\\' {
+            match chars.next()? { 'n' => '\n', 'r' => '\r', 't' => '\t', other => other }
+        } else { c });
     }
     Some(out)
 }
@@ -392,6 +423,11 @@ mod tests {
     fn half_written_file_is_ignored() {
         assert!(parse_saved(&SAVED[..SAVED.len() - 4], &Config::default()).is_none());
         assert!(parse_saved("KikitaWoWVoiceDB = nil", &Config::default()).is_none());
+        let partial = "KikitaWoWVoiceDB = {\n\t[\"stamp\"] = 999,\n\t[\"__kikitaView\"] = {\n\t\t[\"version\"] = 1,\n\t},\n";
+        assert!(parse_saved(partial, &Config::default()).is_none());
+        let full = format!("{partial}\t[\"words\"] = \"one\\ntwo\",\n}}\n");
+        let parsed = parse_saved(&full, &Config::default()).unwrap();
+        assert_eq!(parsed.words, "one\ntwo");
     }
 
     #[test]
