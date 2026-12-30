@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 use crate::config::{Config, now};
 use crate::platform::{self, Microphone, Recorder, RunningGame, Tone};
 use crate::protocol::{Kind, clean, frame};
-use crate::speech::{RATE, Recognizer, Words};
+use crate::speech::{Live, RATE, Recognizer, Words};
 use crate::{Res, game, log, speech};
 
 pub enum Command {
-    Press,
+    Press(String),
     Release,
     /// Настройки поменяли в меню значка.
     SettingsChanged,
@@ -30,7 +30,7 @@ pub type Shared = Arc<Mutex<Config>>;
 
 struct Session {
     game: RunningGame,
-    recognizer: Option<Recognizer>,
+    recognizer: Option<Arc<Recognizer>>,
     mics: Vec<Microphone>,
     state_written: Instant,
 }
@@ -39,6 +39,8 @@ pub struct Worker {
     cfg: Shared,
     session: Option<Session>,
     recording: Option<(Recorder, Instant)>,
+    route: String,
+    live: Option<Live>,
     next_model_try: Instant,
 }
 
@@ -50,18 +52,19 @@ pub fn spawn(cfg: Shared, commands: Receiver<Command>) {
             cfg,
             session: None,
             recording: None,
+            route: String::new(),
+            live: None,
             next_model_try: Instant::now(),
         }
         .run(commands);
     });
 }
 
-pub fn handler(tx: Sender<Command>) -> impl Fn(bool) + Send + Sync + 'static {
-    move |down| {
-        let _ = tx.send(if down {
-            Command::Press
-        } else {
-            Command::Release
+pub fn handler(tx: Sender<Command>) -> impl Fn(Option<String>) + Send + Sync + 'static {
+    move |route| {
+        let _ = tx.send(match route {
+            Some(route) => Command::Press(route),
+            None => Command::Release,
         });
     }
 }
@@ -81,9 +84,32 @@ impl Worker {
                 self.poll();
                 polled = Some(Instant::now());
             }
-            match commands.recv_timeout(Duration::from_millis(500)) {
-                Ok(Command::Press) => self.press(),
-                Ok(Command::Release) => self.release(),
+            let command = commands.recv_timeout(if self.recording.is_some() {
+                Duration::from_millis(100)
+            } else {
+                Duration::from_millis(500)
+            });
+            if self.recording.is_some()
+                && !self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| platform::game_has_focus(s.game.pid))
+            {
+                self.cancel_recording();
+            }
+            match command {
+                Ok(Command::Press(route)) => {
+                    if self.config().mode == "toggle" && self.recording.is_some() {
+                        self.release();
+                    } else {
+                        self.press(route);
+                    }
+                }
+                Ok(Command::Release) => {
+                    if self.config().mode != "toggle" {
+                        self.release();
+                    }
+                }
                 Ok(Command::SettingsChanged) => self.write_state(),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -110,7 +136,7 @@ impl Worker {
             (Some(s), Some(g)) if s.game.pid != g.pid => self.game_started(g),
             (Some(_), None) => {
                 log("игра закрыта");
-                platform::set_hotkey(None);
+                platform::set_hotkeys(&[], 0);
                 self.session = None;
             }
             _ => {}
@@ -151,10 +177,10 @@ impl Worker {
     /// Включает клавишу на время игры.
     fn arm(&self) {
         let Some(s) = &self.session else { return };
-        let key = self.config().key;
-        if !platform::set_hotkey(Some((&key, s.game.pid))) {
-            log(&format!("клавиша {key} не распознана"));
-            platform::notify("Эту клавишу использовать нельзя, выберите другую: /kiv в игре.");
+        let keys = self.config().hotkeys();
+        if !platform::set_hotkeys(&keys, s.game.pid) {
+            log("часть клавиш не распознана или повторяется");
+            platform::notify("Часть клавиш не распознана или повторяется. Проверьте /kiv.");
         }
     }
 
@@ -209,7 +235,7 @@ impl Worker {
                     "модель загружена за {} мс",
                     started.elapsed().as_millis()
                 ));
-                s.recognizer = Some(r);
+                s.recognizer = Some(Arc::new(r));
             }
             Err(e) => {
                 log(&e);
@@ -220,17 +246,45 @@ impl Worker {
 
     // ------------------------------------------------------------ голос
 
-    fn press(&mut self) {
-        if self.session.is_none() || self.recording.is_some() {
+    fn press(&mut self, route: String) {
+        if !self
+            .session
+            .as_ref()
+            .is_some_and(|s| platform::game_has_focus(s.game.pid))
+            || self.recording.is_some()
+        {
             return;
         }
         let cfg = self.config();
         match Recorder::start(&cfg.mic) {
             Ok(r) => {
+                self.route = route;
+                let cfg = self.config();
+                if let Some(s) = self.session.as_ref() {
+                    if let Some(model) = s.recognizer.as_ref() {
+                        self.live = Some(Live::start(
+                            model.clone(),
+                            r.samples(),
+                            cfg.lang,
+                            cfg.words,
+                            s.game.pid,
+                            cfg.overlay,
+                        ));
+                    }
+                }
                 self.recording = Some((r, Instant::now()));
                 self.tone(Tone::Start);
             }
             Err(e) => self.fail(&e),
+        }
+    }
+
+    fn cancel_recording(&mut self) {
+        if let Some((recorder, _)) = self.recording.take() {
+            let _ = recorder.finish();
+            self.live = None;
+            self.tone(Tone::Stop);
+            log("запись отменена при потере фокуса игры");
         }
     }
 
@@ -241,17 +295,28 @@ impl Worker {
         let held = started.elapsed();
         std::thread::sleep(TAIL);
         let pcm = recorder.finish();
+        let live = self.live.take();
         self.tone(Tone::Stop);
         if held < MIN_SPEECH {
             return;
         }
-        match self.recognize(pcm) {
+        match self.recognize(pcm, live) {
             Ok(text) if text.is_empty() => self.tone(Tone::Error),
             Ok(text) => {
-                let kind = if self.config().auto_send {
+                let auto = self.config().auto_send;
+                let kind = if self.route != "CURRENT" && auto {
+                    Kind::RouteSend
+                } else if self.route != "CURRENT" {
+                    Kind::RouteInsert
+                } else if auto {
                     Kind::Send
                 } else {
                     Kind::Insert
+                };
+                let text = if self.route == "CURRENT" {
+                    text
+                } else {
+                    format!("{}\n{}", self.route, text)
                 };
                 if let Err(e) = self.deliver(kind, &text) {
                     log(&e);
@@ -263,11 +328,17 @@ impl Worker {
         }
     }
 
-    fn recognize(&self, pcm: Res<Vec<f32>>) -> Res<String> {
+    fn recognize(&self, pcm: Res<Vec<f32>>, live: Option<Live>) -> Res<String> {
         let pcm = pcm?;
         // Сквозной тест подставляет запись из файла вместо живого микрофона.
         #[cfg(debug_assertions)]
-        let pcm = match std::env::var_os("KWV_TEST_PCM").and_then(|f| std::fs::read(f).ok()) {
+        let test_pcm = std::env::var_os("KWV_TEST_PCM").and_then(|f| std::fs::read(f).ok());
+        #[cfg(debug_assertions)]
+        let use_live = test_pcm.is_none();
+        #[cfg(not(debug_assertions))]
+        let use_live = true;
+        #[cfg(debug_assertions)]
+        let pcm = match test_pcm {
             Some(b) => b
                 .chunks_exact(4)
                 .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
@@ -281,11 +352,15 @@ impl Worker {
         let recognizer = recognizer.ok_or("Модель распознавания ещё загружается")?;
         let started = Instant::now();
         let cfg = self.config();
-        let text = clean(&recognizer.transcribe(
-            &pcm,
-            &cfg.lang,
-            &Words::for_lang(&cfg.words, &cfg.lang),
-        )?);
+        let text = if let Some(live) = live.filter(|_| use_live) {
+            clean(&live.finish()?)
+        } else {
+            clean(&recognizer.transcribe(
+                &pcm,
+                &cfg.lang,
+                &Words::for_lang(&cfg.words, &cfg.lang),
+            )?)
+        };
         // Сам текст в журнал не пишем: это личные разговоры.
         log(&format!(
             "речь {:.1} с, распознана за {} мс, букв: {}",

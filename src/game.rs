@@ -9,7 +9,7 @@ use crate::platform::{self, Microphone};
 use crate::{Res, log};
 
 const ADDON: &str = "KikitaWoWVoiceInput";
-const FILES: [(&str, &str); 5] = [
+const FILES: [(&str, &str); 10] = [
     (
         "KikitaWoWVoiceInput.toc",
         include_str!("../addon/KikitaWoWVoiceInput/KikitaWoWVoiceInput.toc"),
@@ -30,7 +30,28 @@ const FILES: [(&str, &str); 5] = [
         "Lib/SettingsIO.lua",
         include_str!("../addon/KikitaWoWVoiceInput/Lib/SettingsIO.lua"),
     ),
+    (
+        "Lib/UI.lua",
+        include_str!("../addon/KikitaWoWVoiceInput/Lib/UI.lua"),
+    ),
+    (
+        "Lib/TransferUI.lua",
+        include_str!("../addon/KikitaWoWVoiceInput/Lib/TransferUI.lua"),
+    ),
+    (
+        "SettingsData.lua",
+        include_str!("../addon/KikitaWoWVoiceInput/SettingsData.lua"),
+    ),
+    (
+        "Channels.lua",
+        include_str!("../addon/KikitaWoWVoiceInput/Channels.lua"),
+    ),
+    (
+        "Indicator.lua",
+        include_str!("../addon/KikitaWoWVoiceInput/Indicator.lua"),
+    ),
 ];
+const LOGO: &[u8] = include_bytes!("../addon/KikitaWoWVoiceInput/Lib/Kikita-logo.tga");
 const STATE_STUB: &str = include_str!("../addon/KikitaWoWVoiceInput/State.lua");
 /// Файлы прошлых версий аддона.
 const OBSOLETE: [&str; 1] = ["KikitaWoWVoice.lua"];
@@ -147,6 +168,7 @@ pub fn managed_files(game: &Path) -> Vec<PathBuf> {
     FILES
         .iter()
         .map(|(name, _)| addon_dir(game).join(name))
+        .chain([addon_dir(game).join("Lib/Kikita-logo.tga")])
         .chain(OBSOLETE.iter().map(|name| addon_dir(game).join(name)))
         .chain([addon_dir(game).join("State.lua")])
         .collect()
@@ -183,6 +205,10 @@ pub fn write_addon(game: &Path) -> std::io::Result<()> {
     if !dir.join("State.lua").exists() {
         std::fs::write(dir.join("State.lua"), STATE_STUB)?;
     }
+    let logo = dir.join("Lib/Kikita-logo.tga");
+    if std::fs::read(&logo).ok().as_deref() != Some(LOGO) {
+        std::fs::write(logo, LOGO)?;
+    }
     for name in OBSOLETE {
         let _ = std::fs::remove_file(dir.join(name));
     }
@@ -194,6 +220,10 @@ pub fn is_installed(game: &Path) -> bool {
     FILES
         .iter()
         .all(|(name, text)| std::fs::read_to_string(dir.join(name)).is_ok_and(|t| t == *text))
+        && std::fs::read(dir.join("Lib/Kikita-logo.tga"))
+            .ok()
+            .as_deref()
+            == Some(LOGO)
 }
 
 pub fn remove_addon(game: &Path) -> std::io::Result<()> {
@@ -225,6 +255,13 @@ fn state_lua(cfg: &Config, mics: &[Microphone], written: i64) -> String {
         quote(&cfg.lang)
     );
     s += &format!("\twords = {},\n", quote(&cfg.words));
+    s += &format!(
+        "\toverlay = {},\n\tmode = {},\n\tbindings = {},\n\twhisperTarget = {},\n",
+        cfg.overlay,
+        quote(&cfg.mode),
+        quote(&cfg.bindings),
+        quote(&cfg.whisper_target)
+    );
     s += &format!(
         "\tautoSend = {},\n\tsounds = {},\n\tmics = {{\n",
         cfg.auto_send, cfg.sounds
@@ -313,6 +350,10 @@ fn parse_saved(text: &str, base: &Config) -> Option<Config> {
             "words" => c.words = unquote(value)?,
             "autoSend" => c.auto_send = value == "true",
             "sounds" => c.sounds = value == "true",
+            "overlay" => c.overlay = value == "true",
+            "mode" => c.mode = unquote(value)?,
+            "bindings" => c.bindings = unquote(value)?,
+            "whisperTarget" => c.whisper_target = unquote(value)?,
             _ => {}
         }
     }

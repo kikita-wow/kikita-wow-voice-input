@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::sync::OnceLock;
+use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
@@ -19,40 +20,47 @@ const CTRL: u32 = 1 << 17;
 const SHIFT: u32 = 1 << 18;
 
 /// Код клавиши и модификаторы; 0 = перехват выключен.
-static HOTKEY: AtomicU32 = AtomicU32::new(0);
+static HOTKEYS: RwLock<Vec<(u32, String)>> = RwLock::new(Vec::new());
 static GAME: AtomicU32 = AtomicU32::new(0);
 /// Пока печатаем текст, нажатия игрока не должны в него попасть.
 static TYPING: AtomicBool = AtomicBool::new(false);
 static OWNER: AtomicIsize = AtomicIsize::new(0);
-static HANDLER: OnceLock<Box<dyn Fn(bool) + Send + Sync>> = OnceLock::new();
+static HANDLER: OnceLock<Box<dyn Fn(Option<String>) + Send + Sync>> = OnceLock::new();
 
 pub const WM_REHOOK: u32 = WM_APP + 2;
 
 thread_local! {
     static HOOKS: Cell<(HHOOK, HHOOK)> = Cell::default();
-    static HELD: Cell<bool> = const { Cell::new(false) };
+    static HELD: Cell<u32> = const { Cell::new(0) };
 }
 
-pub fn init(owner: HWND, handler: impl Fn(bool) + Send + Sync + 'static) {
+pub fn init(owner: HWND, handler: impl Fn(Option<String>) + Send + Sync + 'static) {
     OWNER.store(owner.0 as isize, Relaxed);
     let _ = HANDLER.set(Box::new(handler));
 }
 
 /// Клавиша в записи WoW и процесс игры; None выключает перехват. false: такой клавиши нет.
-pub fn set_hotkey(hotkey: Option<(&str, u32)>) -> bool {
-    let code = match hotkey {
-        Some((key, pid)) => {
-            GAME.store(pid, Relaxed);
-            parse(key)
+pub fn set_hotkeys(hotkeys: &[(String, String)], pid: u32) -> bool {
+    let mut parsed = Vec::new();
+    let mut valid = true;
+    for (key, route) in hotkeys {
+        if let Some(code) = parse(key) {
+            if parsed.iter().any(|(c, _)| *c == code) {
+                valid = false;
+                continue;
+            }
+            parsed.push((code, route.clone()));
+        } else {
+            valid = false;
         }
-        None => None,
-    };
-    HOTKEY.store(code.unwrap_or(0), Relaxed);
+    }
+    GAME.store(pid, Relaxed);
+    *HOTKEYS.write().unwrap() = parsed;
     let owner = HWND(OWNER.load(Relaxed) as _);
     unsafe {
         let _ = PostMessageW(Some(owner), WM_REHOOK, WPARAM(0), LPARAM(0));
     }
-    hotkey.is_none() || code.is_some()
+    valid
 }
 
 fn parse(key: &str) -> Option<u32> {
@@ -92,6 +100,17 @@ fn key_code(name: &str) -> Option<u32> {
         "NUMPADMULTIPLY" => VK_MULTIPLY,
         "NUMPADDIVIDE" => VK_DIVIDE,
         "NUMPADDECIMAL" => VK_DECIMAL,
+        "MINUS" => VK_OEM_MINUS,
+        "EQUALS" => VK_OEM_PLUS,
+        "SEMICOLON" => VK_OEM_1,
+        "COMMA" => VK_OEM_COMMA,
+        "PERIOD" => VK_OEM_PERIOD,
+        "SLASH" => VK_OEM_2,
+        "BACKSLASH" => VK_OEM_5,
+        "LEFTBRACKET" => VK_OEM_4,
+        "RIGHTBRACKET" => VK_OEM_6,
+        "APOSTROPHE" => VK_OEM_7,
+        "GRAVE" => VK_OEM_3,
         _ => {
             if let Some(n) = name
                 .strip_prefix("NUMPAD")
@@ -160,12 +179,14 @@ fn char_code(c: char) -> Option<u32> {
 
 /// Вызывается в потоке окна: перехватчики живут там, где крутится очередь сообщений.
 pub fn rehook() {
-    let code = HOTKEY.load(Relaxed);
+    let keys = HOTKEYS.read().unwrap();
     let (keyboard, mouse) = HOOKS.get();
-    let is_mouse = matches!(
-        VIRTUAL_KEY(code as u16),
-        VK_MBUTTON | VK_XBUTTON1 | VK_XBUTTON2
-    );
+    let is_mouse = keys.iter().any(|(code, _)| {
+        matches!(
+            VIRTUAL_KEY(*code as u16),
+            VK_MBUTTON | VK_XBUTTON1 | VK_XBUTTON2
+        )
+    });
     unsafe {
         let want = |on: bool, now: HHOOK, id, proc: HOOKPROC| match (on, now.is_invalid()) {
             (true, true) => SetWindowsHookExW(id, proc, None, 0).unwrap_or_else(|e| {
@@ -180,18 +201,23 @@ pub fn rehook() {
         };
         // Клавиатура нужна и при кнопке мыши: на время печати придерживаем нажатия.
         HOOKS.set((
-            want(code != 0, keyboard, WH_KEYBOARD_LL, Some(keyboard_proc)),
+            want(
+                !keys.is_empty(),
+                keyboard,
+                WH_KEYBOARD_LL,
+                Some(keyboard_proc),
+            ),
             want(is_mouse, mouse, WH_MOUSE_LL, Some(mouse_proc)),
         ));
     }
-    if HELD.replace(false) {
-        emit(false);
+    if HELD.replace(0) != 0 {
+        emit(None);
     }
 }
 
-fn emit(down: bool) {
+fn emit(route: Option<String>) {
     if let Some(h) = HANDLER.get() {
-        h(down);
+        h(route);
     }
 }
 
@@ -199,6 +225,10 @@ fn pid_of(window: HWND) -> u32 {
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
     pid
+}
+
+pub fn game_has_focus(pid: u32) -> bool {
+    pid_of(unsafe { GetForegroundWindow() }) == pid
 }
 
 fn modifiers() -> u32 {
@@ -219,25 +249,26 @@ fn test_input(vk: u32) -> bool {
 
 /// true: клавиша наша, дальше не пускаем.
 fn key_event(vk: u32, down: bool) -> bool {
-    let hotkey = HOTKEY.load(Relaxed);
-    if hotkey == 0 || vk != hotkey & 0xFFFF {
-        return false;
-    }
-    if HELD.get() {
+    if HELD.get() == vk {
         if !down {
-            HELD.set(false);
-            emit(false);
+            HELD.set(0);
+            emit(None);
         }
         return true;
     }
-    let ours = down
-        && modifiers() == hotkey & !0xFFFF
-        && pid_of(unsafe { GetForegroundWindow() }) == GAME.load(Relaxed);
-    if ours {
-        HELD.set(true);
-        emit(true);
+    if !down || HELD.get() != 0 || pid_of(unsafe { GetForegroundWindow() }) != GAME.load(Relaxed) {
+        return false;
     }
-    ours
+    let Ok(keys) = HOTKEYS.try_read() else {
+        return false;
+    };
+    let code = vk | modifiers();
+    if let Some((_, route)) = keys.iter().find(|(key, _)| *key == code) {
+        HELD.set(vk);
+        emit(Some(route.clone()));
+        return true;
+    }
+    false
 }
 
 unsafe extern "system" fn keyboard_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {

@@ -18,6 +18,13 @@ pub struct Config {
     pub words: String,
     pub auto_send: bool,
     pub sounds: bool,
+    /// Живой текст поверх окна игры.
+    pub overlay: bool,
+    /// hold или toggle.
+    pub mode: String,
+    /// Привязки каналов в формате ROUTE=KEY;ROUTE=KEY. Пусто означает старую клавишу.
+    pub bindings: String,
+    pub whisper_target: String,
     /// Когда настройки менялись (секунды Unix): по нему сверяемся с аддоном.
     pub stamp: i64,
     /// Папки, куда поставлен аддон.
@@ -33,6 +40,10 @@ impl Default for Config {
             words: String::new(),
             auto_send: true,
             sounds: true,
+            overlay: true,
+            mode: "hold".into(),
+            bindings: String::new(),
+            whisper_target: String::new(),
             stamp: 0,
             games: Vec::new(),
         }
@@ -53,6 +64,40 @@ pub fn now() -> i64 {
 }
 
 impl Config {
+    /// Старая клавиша управляет текущим чатом до первого изменения привязок.
+    pub fn hotkeys(&self) -> Vec<(String, String)> {
+        if self.bindings.is_empty() {
+            return vec![(self.key.clone(), "CURRENT".into())];
+        }
+        self.bindings
+            .split(';')
+            .filter_map(|entry| {
+                let (route, key) = entry.split_once('=')?;
+                let valid = matches!(
+                    route,
+                    "CURRENT"
+                        | "SAY"
+                        | "YELL"
+                        | "WHISPER"
+                        | "PARTY"
+                        | "RAID"
+                        | "RAID_WARNING"
+                        | "GUILD"
+                        | "OFFICER"
+                        | "BATTLEGROUND"
+                ) || (route.starts_with('C')
+                    && route.len() > 1
+                    && route.len() <= 257
+                    && (route.len() - 1) % 2 == 0
+                    && route[1..].bytes().all(|b| b.is_ascii_hexdigit()));
+                let key = key
+                    .replace("%3B", ";")
+                    .replace("%3D", "=")
+                    .replace("%25", "%");
+                (valid && !key.is_empty() && key.len() <= 64).then(|| (key, route.into()))
+            })
+            .collect()
+    }
     pub fn load() -> Config {
         let path = home().join("config.json");
         let Ok(text) = std::fs::read_to_string(&path) else {
@@ -81,6 +126,28 @@ impl Config {
         }
         self.games.push(dir.to_path_buf());
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_and_new_hotkeys() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.hotkeys(), [("ALT-CTRL-V".into(), "CURRENT".into())]);
+        cfg.bindings = "GUILD=CTRL-%3D;SAY=SHIFT-%3B;YELL=CTRL-%25".into();
+        assert_eq!(
+            cfg.hotkeys(),
+            [
+                ("CTRL-=".into(), "GUILD".into()),
+                ("SHIFT-;".into(), "SAY".into()),
+                ("CTRL-%".into(), "YELL".into()),
+            ]
+        );
+        cfg.bindings = "-".into();
+        assert!(cfg.hotkeys().is_empty());
     }
 }
 

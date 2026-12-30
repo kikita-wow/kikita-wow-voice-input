@@ -1,8 +1,8 @@
 //! Микрофоны и запись через WASAPI.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -51,17 +51,20 @@ pub fn microphones() -> Res<Vec<Microphone>> {
 pub struct Recorder {
     stop: Arc<AtomicBool>,
     thread: JoinHandle<Res<Vec<f32>>>,
+    samples: Arc<Mutex<Vec<f32>>>,
 }
 
 impl Recorder {
     /// Возвращается, когда запись уже пошла. Пустой `mic` означает микрофон по умолчанию.
     pub fn start(mic: &str) -> Res<Recorder> {
         let stop = Arc::new(AtomicBool::new(false));
+        let samples = Arc::new(Mutex::new(Vec::new()));
+        let published = samples.clone();
         let (ready, started) = mpsc::channel();
         let (flag, mic) = (stop.clone(), mic.to_string());
         let thread = std::thread::spawn(move || {
             init_thread();
-            capture(&mic, &flag, &ready).map_err(|e| {
+            capture(&mic, &flag, &ready, &published).map_err(|e| {
                 let text = if e.code() == E_ACCESSDENIED {
                     "Windows не даёт доступ к микрофону: Параметры > Конфиденциальность > Микрофон"
                         .to_string()
@@ -75,7 +78,15 @@ impl Recorder {
         started
             .recv()
             .unwrap_or_else(|_| Err("Микрофон не записывает".into()))?;
-        Ok(Recorder { stop, thread })
+        Ok(Recorder {
+            stop,
+            thread,
+            samples,
+        })
+    }
+
+    pub fn samples(&self) -> Arc<Mutex<Vec<f32>>> {
+        self.samples.clone()
     }
 
     pub fn finish(self) -> Res<Vec<f32>> {
@@ -90,6 +101,7 @@ fn capture(
     mic: &str,
     stop: &AtomicBool,
     ready: &mpsc::Sender<Res<()>>,
+    published: &Mutex<Vec<f32>>,
 ) -> windows::core::Result<Vec<f32>> {
     unsafe {
         let all = enumerator()?;
@@ -129,6 +141,7 @@ fn capture(
         loop {
             let last = stop.load(Ordering::Relaxed);
             while source.GetNextPacketSize()? > 0 {
+                let before = pcm.len();
                 let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
                 source.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
                 if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
@@ -140,6 +153,7 @@ fn capture(
                     ));
                 }
                 source.ReleaseBuffer(frames)?;
+                published.lock().unwrap().extend_from_slice(&pcm[before..]);
             }
             if last {
                 break;

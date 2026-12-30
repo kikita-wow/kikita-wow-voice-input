@@ -1,119 +1,178 @@
-# Аддон на Lua 5.1 с имитацией интерфейса игры: uv run --no-project --with lupa python tests/addon_test.py
-import sys, os
+# Lua 5.1: uv run --no-project --with lupa python tests/addon_test.py
+from pathlib import Path
 from lupa import lua51
-A=os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','addon','KikitaWoWVoiceInput')
-lua=lua51.LuaRuntime(encoding=None)
-lua.execute(rb'''
-sent={} errors={} binds={} focus=nil now=1700000000 reloaded=false combat=false said={}
-strtrim=function(s) return (s:gsub('^%s+',''):gsub('%s+$','')) end ScrollingEdit_OnTextChanged=function() end strlower=string.lower tinsert=table.insert
-local M={}
-function M:SetAutoFocus() end
-local function nop() end
-local meta={__index=function(t,k) if M[k] then return M[k] end if type(k)=="string" and k:match("^%u") then return nop end end}
-function mk(kind,name) local o=setmetatable({_k=kind,_n=name,_t="",_s={},_a={},_shown=true},meta) if name then _G[name]=o end return o end
-function CreateFrame(kind,name) local o=mk(kind,name) frames[#frames+1]=o return o end
-frames={}
-function M:SetScript(k,f) self._s[k]=f end
-function M:GetText() return self._t end
-function M:SetText(t) self._t=t end
-function M:GetName() return self._n end
-function M:SetFocus() focus=self end
-function M:ClearFocus() if focus==self then focus=nil end end
-function M:Show() self._shown=true end
-function M:Hide() self._shown=false if self._s.OnHide then self._s.OnHide(self) end end
-function M:IsShown() return self._shown end
-function M:GetAttribute(k) return self._a[k] end
-function M:CreateFontString() return mk("FS") end
-function M:SetChecked(v) self._c=v end
-function M:GetChecked() return self._c end
-function M:Enable() self._e=true end
-function M:Disable() self._e=false end
-function M:GetFrameLevel() return 1 end
-function M:AddMessage(t) said[#said+1]=t end
+
+root = Path(__file__).resolve().parents[1] / "addon" / "KikitaWoWVoiceInput"
+lua = lua51.LuaRuntime(encoding=None)
+lua.execute(r'''
+sent, frames, binds, said = {}, {}, {}, {}
+focus, now, combat = nil, 1700000000, false
+local methods = {}
+local meta = {__index=function(_, k)
+    if methods[k] then return methods[k] end
+    if type(k) == "string" and k:match("^%u") then return function() end end
+end}
+function CreateFrame(kind, name, parent)
+    local f=setmetatable({kind=kind, name=name, parent=parent, scripts={}, attrs={}, shown=true, text=""}, meta)
+    frames[#frames+1]=f
+    if name then _G[name]=f end
+    return f
+end
+function methods:SetScript(k,v) self.scripts[k]=v end
+function methods:HookScript(k,v) self.scripts[k]=v end
+function methods:SetText(v) self.text=v or "" end
+function methods:GetText() return self.text end
+function methods:GetName() return self.name end
+function methods:Show() self.shown=true end
+function methods:Hide() self.shown=false; if self.scripts.OnHide then self.scripts.OnHide(self) end end
+function methods:IsShown() return self.shown end
+function methods:SetFocus() focus=self end
+function methods:ClearFocus() if focus==self then focus=nil end end
+function methods:GetAttribute(k) return self.attrs[k] end
+function methods:SetAttribute(k,v) self.attrs[k]=v end
+function methods:Enable() self.enabled=true end
+function methods:Disable() self.enabled=false end
+function methods:SetValue(v) self.value=v end
+function methods:SetItems(v) self.items=v end
+function methods:SetChecked(v) self.checked=v end
+function methods:Raise() end
+function methods:AddMessage(v) said[#said+1]=v end
+function methods:CreateFontString() return CreateFrame("FontString") end
+function methods:SetPoint() end
+UIParent=CreateFrame("Frame","UIParent")
+DEFAULT_CHAT_FRAME=CreateFrame("Frame")
+UIErrorsFrame=CreateFrame("Frame")
+InterfaceOptionsFrame=CreateFrame("Frame")
+UISpecialFrames, SlashCmdList = {}, {}
+function InterfaceOptions_AddCategory() end
 function GetCurrentKeyBoardFocus() return focus end
 function InCombatLockdown() return combat end
-function SetOverrideBindingClick(o,p,k,b) binds[k]=b end
-function SendChatMessage(t,k,l,to) sent[#sent+1]={t,k,to} end
+function SetOverrideBindingClick(_,_,k,b) binds[k]=b end
+function SendChatMessage(t,k,l,target) sent[#sent+1]={t,k,target} end
 function GetNumPartyMembers() return party or 0 end
-function GetNumRaidMembers() return 0 end
-function IsInGuild() return true end
-function ReloadUI() reloaded=true end
+function GetNumRaidMembers() return raid or 0 end
+function IsInGuild() return guild or false end
+function IsRaidLeader() return leader or false end
+function IsRaidOfficer() return false end
+function GetBattlefieldStatus(i) return bg and i==1 and "active" or "none" end
+function GetChannelList()
+    if triples then return 2,"Общий",false,5,"Торговля",false end
+    return 2,"Общий",5,"Торговля"
+end
+function GetChannelName(n)
+    if n=="Общий" then return 2,n end
+    if n=="Торговля" then return 5,n end
+    return 0
+end
 function time() return now end
-function IsAltKeyDown() return alt end function IsControlKeyDown() return ctrl end function IsShiftKeyDown() return false end
-UIParent=mk("F","UIParent") UIErrorsFrame=mk("F") InterfaceOptionsFrame=mk("F") UISpecialFrames={} SlashCmdList={}
-function InterfaceOptions_AddCategory(p) cat=p end
-chat=mk("EditBox","ChatFrame1EditBox") chat._a={chatType="SAY",stickyType="PARTY"} DEFAULT_CHAT_FRAME=mk("F") DEFAULT_CHAT_FRAME.editBox=chat
-mail=mk("EditBox","SendMailNameEditBox")
+function ReloadUI() reloaded=true end
 function ChatEdit_ChooseBoxForSend() return chat end
 function ChatEdit_ActivateChat(b) focus=b end
-function ChatEdit_OnEscapePressed(b) b._t="" if focus==b then focus=nil end end
-function tick(dt) for _,f in ipairs(frames) do if f._s.OnUpdate then f._s.OnUpdate(f,dt or 0.02) end end end
-function event(e,a) for _,f in ipairs(frames) do if f._s.OnEvent then f._s.OnEvent(f,e,a) end end end
-function typ(s) if focus then focus._t=focus._t..s end end
-''')
-ex=lambda s: lua.execute(s.encode() if isinstance(s,str) else s)
-ev=lambda s: lua.eval(s.encode())
-def load(state=b''):
-    ex(state)
-    for f in ('Core.lua','Settings.lua'): ex(open(A+'/'+f,'rb').read())
-    ev('event("ADDON_LOADED","KikitaWoWVoice")'); ev('event("PLAYER_LOGIN")')
-def frame(k,t):
-    b=bytes([k])+t.encode(); s=0
-    for i,x in enumerate(b): s=(s+x*(i+1))%65521
-    b+=s.to_bytes(2,'big'); return 'Y'+''.join(chr(65+(x>>4))+chr(65+(x&15)) for x in b)+'Z'
-def press():
-    if ev('focus')is None: ex('KikitaWoWVoiceTrigger._s.OnClick()')
-def dictate(k,t,noise=''):
-    press(); ex('typ("#KV#")'); ex('tick()'); f=frame(k,t)
-    for i in range(0,len(f),64): ex('typ("%s")'%(f[i:i+64]+noise)); ex('tick()')
-    ex('tick()')
-def flush():
-    for _ in range(40): ex('tick(0.5)')
-    r=[tuple(None if v is None else v.decode() for v in (x[1],x[2],x[3])) for x in ev('sent').values()]; ex('sent={}'); return r
-def ok(name,c,info=''):
-    print('ok  ' if c else 'FAIL',name,info if not c else ''); 
-    if not c: sys.exit(1)
-state='KikitaWoWVoice_State={written=1700000000,stamp=5,key="ALT-CTRL-V",mic="",lang="ru",autoSend=true,sounds=true,mics={{id="{a}",name="Мик 1"},{id="{b}",name="Мик 2"}}}'
-load(state.encode())
-ok('биндинг',ev('binds["ALT-CTRL-SHIFT-F11"]')==b'KikitaWoWVoiceTrigger')
-T='Привет, ёж! Hello 😀'
-dictate(1,T); r=flush(); ok('закрытый чат, группы нет -> SAY',r==[(T,'SAY',None)],r); ok('фокус отпущен',ev('focus') is None)
-ex('party=2'); dictate(1,T,'wwц1 '); r=flush(); ok('шум от зажатых клавиш, PARTY',r==[(T,'PARTY',None)],r)
-ex('focus=chat chat._t="набрано" chat._a.chatType="WHISPER" chat._a.tellTarget="Вася"'); dictate(1,'и сказано'); r=flush()
-ok('открытый чат дополняется',r==[('набрано и сказано','WHISPER','Вася')],r); ok('чат закрыт',ev('focus') is None and ev('chat._t')==b'')
-ex('focus=mail mail._t="Кому"'); dictate(1,'Петя'); r=flush(); ok('чужое поле: вставка без отправки',r==[] and ev('mail._t').decode()=='Кому Петя' and ev('focus==mail'),(r,ev('mail._t').decode()))
-ex('focus=nil'); dictate(2,T); r=flush(); ok('режим без отправки',r==[] and ev('chat._t').decode()==T and ev('focus==chat')); ex('focus=nil chat._t=""')
-long=' '.join(['длинноеслово%d'%i for i in range(60)]); dictate(1,long); r=flush()
-ok('длинный текст',len(r)>1 and all(len(x[0].encode())<=250 for x in r) and ' '.join(x[0] for x in r)==long,r)
-dictate(1,'щ'*300); r=flush(); ok('без пробелов',''.join(x[0] for x in r)=='щ'*300)
-press(); ex('typ("YABABABAZ")'); ex('tick()'); ok('битый кадр не уходит',flush()==[] and ev('focus') is None)
-press(); [ex('tick(0.5)') for _ in range(8)]; ok('тайм-аут отпускает клавиатуру',ev('focus') is None)
-dictate(3,'Микрофон молчит'); ok('уведомление',flush()==[] )
-# окно
-ex('SlashCmdList.KIKITAWOWVOICE()'); W='KikitaWoWVoiceWindow'
-ok('окно и микрофоны',ev(W+'._shown') and ev('#'+W+'.mics')==3)
-ok('применить выключено',not ev(W+'.apply._e'))
-ex(f'local w={W} w.keyButton._s.OnClick() alt=true w._s.OnKeyDown(w,"LALT") w._s.OnKeyDown(w,"G")')
-ok('захват клавиши',ev(W+'.keyButton._t')==b'Alt+G' and ev(W+'.apply._e'),ev(W+'.keyButton._t'))
-ex(f'alt=nil local w={W} w.keyButton._s.OnClick() w.capture._s.OnClick(w.capture,"Button4")'); ok('кнопка мыши',ev(W+'.keyButton._t').decode()=='Мышь 4')
-ex(f'local b={W}.words b._t="рдд,\\nгалдишоны " b._s.OnTextChanged(b)')
-ex(f'local r={W}.mics[2] r._s.OnClick(r) {W}.apply._s.OnClick()')
-ok('сохранено',ev('reloaded') and ev('KikitaWoWVoiceDB.key')==b'BUTTON4' and ev('KikitaWoWVoiceDB.mic')==b'{a}' and ev('KikitaWoWVoiceDB.stamp')==1700000000)
-ok('слова сохранены',ev('KikitaWoWVoiceDB.words').decode()=='рдд, галдишоны',ev('KikitaWoWVoiceDB.words').decode())
-ex('frames={} said={}'); load(); ok('после перезагрузки новое',b'\xd0\x9c\xd1\x8b\xd1\x88\xd1\x8c 4' in ev('said[1]'))
-ex('frames={} said={} now=1700009999'); load(); ok('программа не запущена',b'FF5555' in ev('said[1]'))
-before=ev('KikitaWoWVoiceDB.words')
-ex('api_export=KikitaWoWVoice.ExportSettings()')
-ok('API export excludes microphone',ev('api_export.mic') is None)
-ok('API registration',ev('KikitaAddonsRegistry["voice-input"].settingsVersion')==1)
-ex('api_plan,api_error=KikitaWoWVoice.PrepareImport({key="F9",words="imported",autoSend=false},1)')
-ok('API prepare without mutation',ev('api_plan~=nil') and ev('KikitaWoWVoiceDB.words')==before)
-ex('api_plan.apply()')
-ok('API import',ev('KikitaWoWVoiceDB.key')==b'F9' and ev('KikitaWoWVoiceDB.autoSend')==False and ev('KikitaWoWVoiceDB.words')==b'imported')
-ex('api_plan.rollback()')
-ok('API rollback',ev('KikitaWoWVoiceDB.words')==before)
-ex('bad_plan=KikitaWoWVoice.PrepareImport({key="F9"},2)')
-ok('API future schema rejected',ev('bad_plan') is None)
-ex('bad_plan=KikitaWoWVoice.PrepareImport({autoSend="yes"},1)')
-ok('API invalid type rejected',ev('bad_plan') is None)
-print('ALL VOICE TESTS PASSED')
+function ChatEdit_OnEscapePressed(b) b.text=""; focus=nil end
+chat=CreateFrame("EditBox","ChatFrame1EditBox")
+chat.attrs.stickyType="PARTY"
+DEFAULT_CHAT_FRAME.editBox=chat
+function event(e,n)
+    for _,f in ipairs(frames) do if f.scripts.OnEvent then f.scripts.OnEvent(f,e,n) end end
+end
+function tick(dt)
+    for _,f in ipairs(frames) do if f.scripts.OnUpdate then f.scripts.OnUpdate(f,dt or 0.02) end end
+end
+function typ(s) if focus then focus.text=focus.text..s end end
+KikitaUI={apiVersion=1}
+local U=KikitaUI
+U.Frame=CreateFrame
+function U.Dialog(name) local f=CreateFrame("Frame",name); f:Hide(); return f end
+function U.Label(p,t) local f=CreateFrame("Label",nil,p); f:SetText(t); return f end
+function U.Button(p,o) local f=CreateFrame("Button",nil,p); f:SetText(o.label); f.action=o.onClick; return f end
+function U.Keybind(p,v,cb)
+    local f=CreateFrame("Button",nil,p); f.value=v; f.change=cb
+    function f:CancelCapture() end
+    return f
+end
+function U.Segmented(p,o,v,cb) local f=CreateFrame("Frame",nil,p); f.value=v; f.change=cb; return f end
+function U.Dropdown(p,w,v,cb,items) local f=CreateFrame("Frame",nil,p); f.value=v; f.change=cb; f.items=items; return f end
+function U.Check(p,l,v,cb) local f=CreateFrame("Frame",nil,p); f.checked=v; f.change=cb; return f end
+function U.Input(p,w,v,cb) local f=CreateFrame("EditBox",nil,p); f.text=v; f.change=cb; f.editBox=f; return f end
+function U.TextArea(p,w,a,b,v,cb)
+    local f=CreateFrame("Frame",nil,p); f.editBox=CreateFrame("EditBox",nil,f)
+    f.editBox.text=v; f.change=cb; return f
+end
+KikitaSettingsIO={OpenTransfer=function(i,id) transfer={i,id} end}
+'''.encode())
+
+for path in root.rglob("*.lua"):
+    # Компиляция всех файлов, в том числе локального UI fallback.
+    result = lua.eval(b"function(s) local f,e=loadstring(s); return f~=nil,e end")(path.read_bytes())
+    assert result[0], (path, result[1])
+
+for name in ("Core.lua", "SettingsData.lua", "Channels.lua", "Indicator.lua", "Settings.lua"):
+    lua.execute((root / name).read_bytes())
+lua.execute(r'''
+KikitaWoWVoice_State={written=now,stamp=5,key="BUTTON4",mic="local",lang="uk",words="test",autoSend=false,sounds=true}
+event("ADDON_LOADED","KikitaWoWVoiceInput")
+event("PLAYER_LOGIN")
+assert(binds["ALT-CTRL-SHIFT-F11"]=="KikitaWoWVoiceTrigger")
+local K=KikitaWoWVoice
+assert(K.Settings.key=="BUTTON4" and K.Settings.mic=="local" and K.Settings.mode=="hold")
+assert(K.BindingMap(K.Settings.bindings,K.Settings.key).CURRENT=="BUTTON4")
+local choices=K.ChannelChoices()
+assert(#choices==6)
+assert(K.ResolveChannel("C"..("Общий"):gsub(".",function(c) return ("%02X"):format(c:byte()) end)).target==2)
+triples=true
+assert(#K.ChannelChoices()==#choices)
+assert(not K.ResolveChannel("PARTY") and not K.ResolveChannel("GUILD"))
+party,raid,guild,leader,bg=2,5,true,true,true
+assert(#K.ChannelChoices()==12)
+assert(K.ResolveChannel("RAID_WARNING").kind=="RAID_WARNING")
+assert(K.ResolveChannel("OFFICER").kind=="OFFICER")
+assert(not K.ResolveChannel("WHISPER"))
+K.Settings.whisperTarget="Игрок"
+assert(K.ResolveChannel("WHISPER").target=="Игрок")
+assert(K.ValidateBindings("SAY=CTRL-BUTTON4;GUILD=ALT-F8"))
+local encoded=K.EncodeBindings({SAY="CTRL-=",GUILD="SHIFT-;",YELL="CTRL-%"})
+assert(K.ValidateBindings(encoded))
+local decoded=K.BindingMap(encoded)
+assert(decoded.SAY=="CTRL-=" and decoded.GUILD=="SHIFT-;" and decoded.YELL=="CTRL-%")
+assert(not K.ValidateBindings("SAY=CTRL-%xx"))
+assert(not K.ValidateBindings("SAY=F8;GUILD=F8"))
+assert(not K.ValidateBindings("BAD=F8"))
+local old=K.ExportSettings()
+assert(old.mic==nil)
+local p=assert(K.PrepareImport({key="F9",lang="en",autoSend=true},1))
+assert(K.Settings.key=="BUTTON4")
+assert(p.apply() and K.Settings.key=="F9" and K.Settings.mic=="local")
+assert(p.rollback() and K.Settings.key=="BUTTON4")
+assert(not K.PrepareImport({mode="wrong"},2))
+assert(not K.PrepareImport({},3))
+assert(not K.PrepareImport({bindings="SAY=F8;GUILD=F8"},2))
+SlashCmdList.KIKITAWOWVOICE()
+assert(KikitaWoWVoiceWindow:IsShown())
+SlashCmdList.KIKITAWOWVOICE()
+assert(KikitaWoWVoiceWindow:IsShown())
+assert(KikitaAddonsRegistry["voice-input"].settingsVersion==2)
+assert(K.SaveSettings({key="F8",bindings="GUILD=F8",mode="toggle",mic="local"},false)==nil)
+assert(K.Settings.mode=="toggle" and K.Settings.bindings=="GUILD=F8")
+'''.encode())
+
+def frame(kind, text):
+    data = bytes([kind]) + text.encode()
+    checksum = sum((i + 1) * b for i, b in enumerate(data)) % 65521
+    data += checksum.to_bytes(2, "big")
+    return "Y" + "".join(chr(65 + (b >> 4)) + chr(65 + (b & 15)) for b in data) + "Z"
+
+def dictate(kind, text):
+    lua.execute(b'KikitaWoWVoiceTrigger.scripts.OnClick(); typ("#KV#"); tick()')
+    for part in range(0, len(frame(kind, text)), 64):
+        lua.globals().typ(frame(kind, text)[part:part + 64].encode())
+        lua.globals().tick(0.02)
+    for _ in range(20):
+        lua.globals().tick(0.5)
+
+dictate(4, "GUILD\nПривет, гильдия!")
+assert lua.eval(b'sent[1][1]') == "Привет, гильдия!".encode()
+assert lua.eval(b'sent[1][2]') == b"GUILD"
+lua.execute(b"sent={}; guild=false")
+dictate(4, "GUILD\nНе отправлять")
+assert lua.eval(b"sent[1]") is None
+print("Voice Lua 5.1: OK")

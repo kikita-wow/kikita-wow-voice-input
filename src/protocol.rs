@@ -9,6 +9,8 @@ pub enum Kind {
     Send = 1,
     Insert = 2,
     Notice = 3,
+    RouteSend = 4,
+    RouteInsert = 5,
 }
 
 /// Только буквы A-P: их не портит ни кодировка, ни раскладка, а строчные буквы

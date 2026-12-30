@@ -1,11 +1,13 @@
 mod audio;
 mod input;
+mod preview;
 mod setup;
 mod system;
 mod ui;
 
 pub use audio::{Recorder, microphones, play};
-pub use input::{set_hotkey, type_to_game};
+pub use input::{game_has_focus, set_hotkeys, type_to_game};
+pub use preview::start as preview;
 #[cfg(debug_assertions)]
 pub use setup::install_to;
 pub use setup::{

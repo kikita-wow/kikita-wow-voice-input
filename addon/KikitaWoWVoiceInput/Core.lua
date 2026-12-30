@@ -16,7 +16,7 @@
 local ADDON = "KikitaWoWVoice"
 local TRIGGER_KEY = "ALT-CTRL-SHIFT-F11"
 local MARKER = "#KV#"
-local KIND_SEND, KIND_INSERT, KIND_NOTICE = 1, 2, 3
+local KIND_SEND, KIND_INSERT, KIND_NOTICE, KIND_ROUTE_SEND, KIND_ROUTE_INSERT = 1, 2, 3, 4, 5
 local MAX_BYTES = 250      -- предел одного сообщения чата 255 байт
 local SEND_INTERVAL = 0.7  -- пауза между частями длинного текста
 local TIMEOUT = 3          -- не держать клавиатуру, если кадр не пришёл
@@ -110,6 +110,14 @@ local function destination(box, attribute)
 end
 
 local function sendNow(text, to)
+	if to.route and KV.ResolveChannel then
+		local resolved, reason = KV.ResolveChannel(to.route)
+		if not resolved then
+			KV.Print(reason or "Канал недоступен. Сообщение не отправлено.")
+			return
+		end
+		to = resolved
+	end
 	if to.kind == "BN_WHISPER" then
 		local id = BNet_GetPresenceID(to.target)
 		if id then
@@ -130,7 +138,7 @@ end
 
 -- ---------------------------------------------------------------- приём
 
-local receiver = CreateFrame("EditBox", "KikitaWoWVoiceReceiver", UIParent)
+local receiver = KikitaUI.Frame("EditBox", "KikitaWoWVoiceReceiver", UIParent)
 receiver:SetAutoFocus(false)
 receiver:SetMultiLine(false)
 receiver:SetMaxLetters(0)
@@ -191,7 +199,33 @@ local function finish(kind, text)
 		return true
 	end
 
-	if kind == KIND_SEND then
+	if kind == KIND_ROUTE_SEND or kind == KIND_ROUTE_INSERT then
+		local route, body
+		if text then route, body = text:match("^([^\n]+)\n(.*)$") end
+		if not route then return end
+		local to, reason
+		if KV.ResolveChannel then to, reason = KV.ResolveChannel(route) end
+		if not to then
+			KV.Print(reason or "Канал недоступен. Сообщение не отправлено.")
+			restore()
+			return
+		end
+		if kind == KIND_ROUTE_INSERT then
+			if from and not from.isChat then restore() end
+			local box = from and from.isChat and from.box or chatBox()
+			ChatEdit_ActivateChat(box)
+			box:SetAttribute("chatType", to.kind)
+			if to.kind == "CHANNEL" then box:SetAttribute("channelTarget", to.target) end
+			if to.kind == "WHISPER" then box:SetAttribute("tellTarget", to.target) end
+			local prefix = from and from.isChat and from.text or ""
+			if prefix:sub(1, 1) == "/" then prefix = "" end
+			box:SetText(prefix .. ((prefix == "" or prefix:match("%s$")) and "" or " ") .. body)
+			if ChatEdit_UpdateHeader then ChatEdit_UpdateHeader(box) end
+			return
+		end
+		send(body, to)
+		restore()
+	elseif kind == KIND_SEND then
 		if not from then
 			send(text, destination(chatBox(), "stickyType"))
 		elseif from.isChat and from.text:sub(1, 1) ~= "/" then
@@ -219,7 +253,7 @@ receiver:SetScript("OnEscapePressed", function()
 	finish(KIND_NOTICE)
 end)
 
-local trigger = CreateFrame("Button", "KikitaWoWVoiceTrigger", UIParent)
+local trigger = KikitaUI.Frame("Button", "KikitaWoWVoiceTrigger", UIParent)
 trigger:RegisterForClicks("AnyDown", "AnyUp")
 trigger:SetScript("OnClick", function()
 	begin()
@@ -266,13 +300,13 @@ local function onUpdate(_, elapsed)
 	end
 end
 
-local events = CreateFrame("Frame")
+local events = KikitaUI.Frame("Frame")
 events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("PLAYER_LOGIN")
 events:SetScript("OnUpdate", onUpdate)
 events:SetScript("OnEvent", function(self, event, name)
 	if event == "ADDON_LOADED" then
-		if name == ADDON then
+		if name == ADDON or name == "KikitaWoWVoiceInput" then
 			self:UnregisterEvent("ADDON_LOADED")
 			KV.LoadSettings()
 		end

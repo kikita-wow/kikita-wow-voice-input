@@ -84,6 +84,114 @@ fn unpack(zip: &Path) -> Res<()> {
 
 pub struct Recognizer(tinyasr::Models);
 
+/// Отдельный поток декодирует поступающий звук. Финальный текст по-прежнему
+/// рассчитывается полным проходом после остановки записи.
+pub struct Live {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<Res<String>>>,
+}
+impl Live {
+    pub fn start(
+        model: std::sync::Arc<Recognizer>,
+        samples: std::sync::Arc<std::sync::Mutex<Vec<f32>>>,
+        lang: String,
+        words: String,
+        pid: u32,
+        overlay: bool,
+    ) -> Live {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let mut session = tinyasr::Session::new(&model.0, &lang, Default::default())?;
+            let hints = Words::for_lang(&words, &lang);
+            let phrases: Vec<&str> = hints.hints.iter().map(String::as_str).collect();
+            session.set_context_phrases(&phrases, HINT_SCORE);
+            let preview = overlay.then(|| crate::platform::preview(pid));
+            let (mut offset, mut committed) = (0, Vec::<tinyasr::Word>::new());
+            let mut last = String::new();
+            while !flag.load(Ordering::Relaxed) {
+                let chunk = {
+                    let pcm = samples.lock().unwrap();
+                    let end = (offset + 5120).min(pcm.len());
+                    if end - offset < 640 {
+                        Vec::new()
+                    } else {
+                        pcm[offset..end].to_vec()
+                    }
+                };
+                if chunk.is_empty() {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    continue;
+                }
+                offset += chunk.len();
+                for event in session.push(&chunk) {
+                    match event {
+                        tinyasr::Event::Commit(words) => committed.extend(words),
+                        tinyasr::Event::Replace(words) => committed = words,
+                        tinyasr::Event::Partial { open, tail } => {
+                            let mut text = String::new();
+                            for word in committed.iter().chain(open.iter()).chain(tail.iter()) {
+                                if !word.join && !text.is_empty() {
+                                    text.push(' ');
+                                }
+                                text.push_str(&word.text);
+                            }
+                            let text = hints.fix(&text);
+                            if text != last {
+                                if let Some(tx) = &preview {
+                                    let _ = tx.send(text.clone());
+                                }
+                                last = text;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            // После остановки передаём остаток записи и фиксируем тот же сеанс.
+            let rest = { samples.lock().unwrap()[offset..].to_vec() };
+            let events = session.push(&rest).into_iter().chain(session.finish());
+            for event in events {
+                match event {
+                    tinyasr::Event::Commit(words) => committed.extend(words),
+                    tinyasr::Event::Replace(words) => committed = words,
+                    _ => {}
+                }
+            }
+            let mut text = String::new();
+            for word in committed {
+                if !word.join && !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(&word.text);
+            }
+            Ok(hints.fix(&text))
+        });
+        Live {
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    pub fn finish(mut self) -> Res<String> {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.thread
+            .take()
+            .unwrap()
+            .join()
+            .unwrap_or_else(|_| Err("Распознавание прервано".into()))
+    }
+}
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 impl Recognizer {
     pub fn load() -> Res<Recognizer> {
         let mut m = tinyasr::Models::load_file(dir().join(FILES[0].0), dir().join(FILES[1].0))?;
