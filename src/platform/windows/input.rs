@@ -3,7 +3,6 @@
 //! Перехват включён только при запущенной игре и срабатывает, только когда она на переднем плане.
 
 use std::cell::Cell;
-use std::sync::OnceLock;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -25,7 +24,7 @@ static GAME: AtomicU32 = AtomicU32::new(0);
 /// Пока печатаем текст, нажатия игрока не должны в него попасть.
 static TYPING: AtomicBool = AtomicBool::new(false);
 static OWNER: AtomicIsize = AtomicIsize::new(0);
-static HANDLER: OnceLock<Box<dyn Fn(Option<String>) + Send + Sync>> = OnceLock::new();
+static HANDLER: RwLock<Option<Box<dyn Fn(Option<String>) + Send + Sync>>> = RwLock::new(None);
 
 pub const WM_REHOOK: u32 = WM_APP + 2;
 
@@ -36,7 +35,7 @@ thread_local! {
 
 pub fn init(owner: HWND, handler: impl Fn(Option<String>) + Send + Sync + 'static) {
     OWNER.store(owner.0 as isize, Relaxed);
-    let _ = HANDLER.set(Box::new(handler));
+    *HANDLER.write().unwrap() = Some(Box::new(handler));
 }
 
 /// Клавиша в записи WoW и процесс игры; None выключает перехват. false: такой клавиши нет.
@@ -54,9 +53,15 @@ pub fn set_hotkeys(hotkeys: &[(String, String)], pid: u32) -> bool {
             valid = false;
         }
     }
+    let mut keys = HOTKEYS.write().unwrap();
+    let owner = OWNER.load(Relaxed);
+    if owner == 0 {
+        return false;
+    }
     GAME.store(pid, Relaxed);
-    *HOTKEYS.write().unwrap() = parsed;
-    let owner = HWND(OWNER.load(Relaxed) as _);
+    *keys = parsed;
+    drop(keys);
+    let owner = HWND(owner as _);
     unsafe {
         let _ = PostMessageW(Some(owner), WM_REHOOK, WPARAM(0), LPARAM(0));
     }
@@ -215,8 +220,24 @@ pub fn rehook() {
     }
 }
 
+/// Вызывается в потоке, установившем перехватчики.
+pub fn shutdown() {
+    {
+        let mut keys = HOTKEYS.write().unwrap();
+        OWNER.store(0, Relaxed);
+        *keys = Vec::new();
+    }
+    HELD.set(0);
+    rehook();
+    GAME.store(0, Relaxed);
+    *HANDLER.write().unwrap() = None;
+}
+
 fn emit(route: Option<String>) {
-    if let Some(h) = HANDLER.get() {
+    let Ok(handler) = HANDLER.try_read() else {
+        return;
+    };
+    if let Some(h) = handler.as_ref() {
         h(route);
     }
 }
@@ -312,13 +333,21 @@ unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
 
 /// Печатает кадр в игру. Порядок шагов описан в Core.lua.
 pub fn type_to_game(pid: u32, frame: &str) -> Res<()> {
+    type_to_game_until(pid, frame, &AtomicBool::new(false))
+}
+
+pub fn type_to_game_until(pid: u32, frame: &str, cancelled: &AtomicBool) -> Res<()> {
+    let active = || !cancelled.load(std::sync::atomic::Ordering::Acquire);
+    if !active() {
+        return Err("Ввод остановлен".into());
+    }
     let in_front = || pid_of(unsafe { GetForegroundWindow() }) == pid;
     if !in_front() {
         return Err("Окно игры не активно, текст не введён".into());
     }
     // Зажатые модификаторы превратили бы буквы в сочетания клавиш.
     let waiting = Instant::now();
-    while modifiers() != 0 && waiting.elapsed() < Duration::from_millis(1500) {
+    while active() && modifiers() != 0 && waiting.elapsed() < Duration::from_millis(1500) {
         std::thread::sleep(Duration::from_millis(10));
     }
 
@@ -331,16 +360,23 @@ pub fn type_to_game(pid: u32, frame: &str) -> Res<()> {
     TYPING.store(true, Relaxed);
     let _guard = Guard;
 
+    if !active() || !in_front() {
+        return Err("Ввод остановлен или окно игры потеряло фокус".into());
+    }
+
     let keys = [VK_MENU, VK_CONTROL, VK_SHIFT, VK_F11];
     let mut chord: Vec<INPUT> = keys.iter().map(|k| press(*k, false)).collect();
     chord.extend(keys.iter().rev().map(|k| press(*k, true)));
     send(&chord)?;
     std::thread::sleep(Duration::from_millis(60));
+    if !active() || !in_front() {
+        return Err("Ввод остановлен или окно игры потеряло фокус".into());
+    }
     send(&letters(MARKER))?;
     // Аддон забирает фокус на следующем кадре; при 10 к/с это 100 мс.
     std::thread::sleep(Duration::from_millis(150));
     for part in frame.as_bytes().chunks(64) {
-        if !in_front() {
+        if !active() || !in_front() {
             return Err("Окно игры потеряло фокус, текст не введён".into());
         }
         send(&letters(std::str::from_utf8(part).unwrap()))?;

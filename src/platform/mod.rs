@@ -30,6 +30,7 @@ pub enum Tone {
 mod windows;
 #[cfg(windows)]
 use self::windows as current;
+pub(crate) use current::runtime_pump;
 
 #[cfg(not(windows))]
 compile_error!("Пока поддерживается только Windows: добавьте модуль в src/platform");
@@ -45,7 +46,8 @@ pub use current::{Recorder, microphones, play};
 #[cfg(debug_assertions)]
 pub use current::install_to;
 pub use current::preview;
-pub use current::{game_has_focus, set_hotkeys, type_to_game};
+pub(crate) use current::{WM_REHOOK, init_input, managed_notifications, rehook, shutdown_input};
+pub use current::{game_has_focus, set_hotkeys, type_to_game, type_to_game_until};
 // Режимы запуска, окна, уведомления.
 pub use current::{
     grant_and_install_addon, install_addon_elevated, install_managed, notify, run_agent,

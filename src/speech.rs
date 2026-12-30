@@ -30,6 +30,7 @@ pub const RATE: u32 = 16_000;
 const HINTS_RU: &str = include_str!("words_ru.txt");
 const FIXES_RU: &str = include_str!("fixes_ru.txt");
 const HINT_SCORE: f32 = 2.5;
+static MODEL_INSTALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn dir() -> PathBuf {
     home().join("model")
@@ -43,10 +44,52 @@ pub fn model_ready() -> bool {
 }
 
 pub fn download_model(progress: &dyn Fn(u64, u64)) -> Res<()> {
+    let _install = MODEL_INSTALL.lock().unwrap();
     if model_ready() {
         return Ok(());
     }
-    let zip = home().join("model.zip.part");
+    fetch_model(progress)
+}
+
+/// Проверка ресурсов для явной установки встроенного модуля.
+pub fn model_verified() -> bool {
+    use std::io::Read;
+    FILES.iter().all(|(name, size, sha)| {
+        let Ok(mut file) = std::fs::File::open(dir().join(name)) else {
+            return false;
+        };
+        if !file.metadata().is_ok_and(|m| m.len() == *size) {
+            return false;
+        }
+        let mut hash = Sha256::new();
+        let mut buf = [0u8; 65536];
+        loop {
+            match file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => hash.update(&buf[..n]),
+                Err(_) => return false,
+            }
+        }
+        net::hex(&hash.finalize()) == *sha
+    })
+}
+
+/// Вызывается только по явному действию пользователя в менеджере.
+pub fn install_model(progress: &dyn Fn(u64, u64)) -> Res<()> {
+    let _install = MODEL_INSTALL.lock().unwrap();
+    if model_verified() {
+        return Ok(());
+    }
+    fetch_model(progress)?;
+    if model_verified() {
+        Ok(())
+    } else {
+        Err("Проверка модели Voice не пройдена".into())
+    }
+}
+
+fn fetch_model(progress: &dyn Fn(u64, u64)) -> Res<()> {
+    let zip = home().join(format!("model-{}.zip.part", std::process::id()));
     let result = net::download(URL, &zip, Some(ZIP_SHA256), progress).and_then(|_| unpack(&zip));
     let _ = std::fs::remove_file(&zip);
     result
@@ -60,23 +103,29 @@ fn unpack(zip: &Path) -> Res<()> {
         let mut from = archive
             .by_name(name)
             .map_err(|e| format!("архив модели: {name}: {e}"))?;
-        let tmp = dir().join(format!("{name}.part"));
-        let mut to = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        let mut hash = Sha256::new();
-        let mut buf = vec![0; 1 << 16];
-        loop {
-            let n = from.read(&mut buf).map_err(|e| e.to_string())?;
-            if n == 0 {
-                break;
+        let tmp = dir().join(format!("{name}.{}.part", std::process::id()));
+        let result = (|| {
+            let mut to = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+            let mut hash = Sha256::new();
+            let mut buf = vec![0; 1 << 16];
+            loop {
+                let n = from.read(&mut buf).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                hash.update(&buf[..n]);
+                to.write_all(&buf[..n]).map_err(|e| e.to_string())?;
             }
-            hash.update(&buf[..n]);
-            to.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            drop(to);
+            if net::hex(&hash.finalize()) != sha {
+                return Err(format!("файл модели {name} повреждён"));
+            }
+            std::fs::rename(&tmp, dir().join(name)).map_err(|e| e.to_string())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
-        drop(to);
-        if net::hex(&hash.finalize()) != sha {
-            return Err(format!("файл модели {name} повреждён"));
-        }
-        std::fs::rename(&tmp, dir().join(name)).map_err(|e| e.to_string())?;
+        result?;
     }
     log("модель на месте");
     Ok(())

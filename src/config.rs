@@ -99,16 +99,22 @@ impl Config {
             .collect()
     }
     pub fn load() -> Config {
-        let path = home().join("config.json");
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return Config::default();
-        };
-        serde_json::from_str(&text).unwrap_or_else(|e| {
+        Self::load_checked().unwrap_or_else(|e| {
             log(&format!(
                 "config.json не читается, беру настройки по умолчанию: {e}"
             ));
             Config::default()
         })
+    }
+
+    pub fn load_checked() -> Res<Config> {
+        let path = home().join("config.json");
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     pub fn save(&self) -> Res<()> {

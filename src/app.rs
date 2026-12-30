@@ -1,6 +1,7 @@
 //! Работа программы: ждёт игру, слушает клавишу, расшифровывает и отдаёт текст аддону.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -16,6 +17,7 @@ pub enum Command {
     Release,
     /// Настройки поменяли в меню значка.
     SettingsChanged,
+    Stop,
 }
 
 const POLL: Duration = Duration::from_millis(1500);
@@ -42,10 +44,22 @@ pub struct Worker {
     route: String,
     live: Option<Live>,
     next_model_try: Instant,
+    /// Встроенный режим ограничен выбранным пользователем клиентом.
+    game_scope: Option<PathBuf>,
+    cancelled: Arc<AtomicBool>,
 }
 
 /// Рабочий поток. Окна, значок и перехват клавиш живут в главном потоке платформы.
-pub fn spawn(cfg: Shared, commands: Receiver<Command>) {
+pub fn spawn(cfg: Shared, commands: Receiver<Command>) -> std::thread::JoinHandle<()> {
+    spawn_controlled(cfg, commands, None, Arc::new(AtomicBool::new(false)))
+}
+
+pub(crate) fn spawn_controlled(
+    cfg: Shared,
+    commands: Receiver<Command>,
+    game_scope: Option<PathBuf>,
+    cancelled: Arc<AtomicBool>,
+) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         platform::init_thread();
         Worker {
@@ -55,9 +69,11 @@ pub fn spawn(cfg: Shared, commands: Receiver<Command>) {
             route: String::new(),
             live: None,
             next_model_try: Instant::now(),
+            game_scope,
+            cancelled,
         }
         .run(commands);
-    });
+    })
 }
 
 pub fn handler(tx: Sender<Command>) -> impl Fn(Option<String>) + Send + Sync + 'static {
@@ -71,15 +87,22 @@ pub fn handler(tx: Sender<Command>) -> impl Fn(Option<String>) + Send + Sync + '
 
 impl Worker {
     fn run(mut self, commands: Receiver<Command>) {
-        for dir in self.config().games {
-            if dir.is_dir() && !game::is_installed(&dir) {
-                if let Err(e) = game::write_addon(&dir) {
-                    log(&format!("аддон в {} не обновлён: {e}", dir.display()));
+        if self.game_scope.is_none() {
+            for dir in self.config().games {
+                if dir.is_dir() && !game::is_installed(&dir) {
+                    if let Err(e) = game::write_addon(&dir) {
+                        log(&format!("аддон в {} не обновлён: {e}", dir.display()));
+                    }
                 }
             }
         }
         let mut polled: Option<Instant> = None;
         loop {
+            if self.cancelled.load(Ordering::Acquire) {
+                self.cancel_recording();
+                platform::set_hotkeys(&[], 0);
+                return;
+            }
             if polled.is_none_or(|t| t.elapsed() >= POLL) && self.recording.is_none() {
                 self.poll();
                 polled = Some(Instant::now());
@@ -111,6 +134,11 @@ impl Worker {
                     }
                 }
                 Ok(Command::SettingsChanged) => self.write_state(),
+                Ok(Command::Stop) => {
+                    self.cancel_recording();
+                    platform::set_hotkeys(&[], 0);
+                    return;
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -131,7 +159,12 @@ impl Worker {
     // ------------------------------------------------------------ игра
 
     fn poll(&mut self) {
-        match (&self.session, platform::running_game()) {
+        let running = platform::running_game().filter(|g| {
+            self.game_scope
+                .as_ref()
+                .is_none_or(|scope| same_directory(scope, &g.dir) && game::is_installed(scope))
+        });
+        match (&self.session, running) {
             (None, Some(g)) => self.game_started(g),
             (Some(s), Some(g)) if s.game.pid != g.pid => self.game_started(g),
             (Some(_), None) => {
@@ -148,7 +181,7 @@ impl Worker {
     fn game_started(&mut self, g: RunningGame) {
         log(&format!("игра запущена: {}", g.dir.display()));
         let mut cfg = self.config();
-        if cfg.add_game(&g.dir) {
+        if self.game_scope.is_none() && cfg.add_game(&g.dir) {
             // Этой папки при установке не нашли: ставим сейчас, заработает со следующего запуска.
             match game::install_addon(&g.dir) {
                 Ok(()) => platform::notify(
@@ -176,6 +209,9 @@ impl Worker {
 
     /// Включает клавишу на время игры.
     fn arm(&self) {
+        if self.cancelled.load(Ordering::Acquire) {
+            return;
+        }
         let Some(s) = &self.session else { return };
         let keys = self.config().hotkeys();
         if !platform::set_hotkeys(&keys, s.game.pid) {
@@ -190,10 +226,19 @@ impl Worker {
             return;
         };
         let mut cfg = self.config();
+        let previous_stamp = cfg.stamp;
         if game::read_settings(&dir, &mut cfg) {
-            log("настройки изменены в игре");
-            self.store(&cfg);
-            self.write_state();
+            let mut current = self.cfg.lock().unwrap();
+            if current.stamp == previous_stamp && cfg.stamp > current.stamp {
+                if let Err(e) = cfg.save() {
+                    log(&format!("настройки не сохранены: {e}"));
+                } else {
+                    *current = cfg;
+                    drop(current);
+                    log("настройки изменены в игре");
+                    self.write_state();
+                }
+            }
         }
         let s = self.session.as_ref().unwrap();
         if s.state_written.elapsed() > HEARTBEAT
@@ -229,7 +274,16 @@ impl Worker {
         }
         self.next_model_try = Instant::now() + Duration::from_secs(60);
         let started = Instant::now();
-        match speech::download_model(&|_, _| {}).and_then(|_| Recognizer::load()) {
+        let loaded = if self.game_scope.is_some() {
+            if speech::model_ready() {
+                Recognizer::load()
+            } else {
+                Err("Модель Voice не установлена".into())
+            }
+        } else {
+            speech::download_model(&|_, _| {}).and_then(|_| Recognizer::load())
+        };
+        match loaded {
             Ok(r) => {
                 log(&format!(
                     "модель загружена за {} мс",
@@ -294,6 +348,11 @@ impl Worker {
         };
         let held = started.elapsed();
         std::thread::sleep(TAIL);
+        if self.cancelled.load(Ordering::Acquire) {
+            let _ = recorder.finish();
+            self.live = None;
+            return;
+        }
         let pcm = recorder.finish();
         let live = self.live.take();
         self.tone(Tone::Stop);
@@ -302,6 +361,7 @@ impl Worker {
         }
         match self.recognize(pcm, live) {
             Ok(text) if text.is_empty() => self.tone(Tone::Error),
+            Ok(_) if self.cancelled.load(Ordering::Acquire) => {}
             Ok(text) => {
                 let auto = self.config().auto_send;
                 let kind = if self.route != "CURRENT" && auto {
@@ -373,7 +433,7 @@ impl Worker {
 
     fn deliver(&self, kind: Kind, text: &str) -> Res<()> {
         let s = self.session.as_ref().ok_or("Игра закрыта")?;
-        platform::type_to_game(s.game.pid, &frame(kind, text))
+        platform::type_to_game_until(s.game.pid, &frame(kind, text), &self.cancelled)
     }
 
     /// Ошибку показывает аддон прямо в игре: уведомления поверх полного экрана не видны.
@@ -389,6 +449,17 @@ impl Worker {
         if self.config().sounds {
             platform::play(tone);
         }
+    }
+}
+
+fn same_directory(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => {
+            a == b
+                || a.to_string_lossy()
+                    .eq_ignore_ascii_case(&b.to_string_lossy())
+        }
+        _ => false,
     }
 }
 

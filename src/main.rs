@@ -1,38 +1,6 @@
-//! Kikita WoW Voice Input: голосовой ввод в чат World of Warcraft 3.3.5a.
-//!
-//! Один exe. Запущенный пользователем ставит себя, аддон и модель; установленный
-//! (с ключом --agent) ждёт игру в фоне. Всё, что зависит от системы, лежит в platform.
 #![windows_subsystem = "windows"]
-
-mod app;
-mod config;
-mod game;
-mod install_tx;
-mod net;
-mod platform;
-mod protocol;
-mod speech;
-
-use std::io::Write;
+use kikita_wow_voice_input::{game, log, platform, protocol, speech};
 use std::path::Path;
-
-pub type Res<T> = Result<T, String>;
-
-pub fn log(text: &str) {
-    const LIMIT: u64 = 1 << 20;
-    let path = config::home().join("log.txt");
-    let big = std::fs::metadata(&path).is_ok_and(|m| m.len() > LIMIT);
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(!big)
-        .write(true)
-        .truncate(big)
-        .open(&path);
-    if let Ok(mut f) = file {
-        let _ = writeln!(f, "{} {text}", platform::local_time());
-    }
-}
-
 fn main() {
     std::panic::set_hook(Box::new(|p| log(&format!("сбой: {p}"))));
     let args: Vec<String> = std::env::args().skip(1).collect();

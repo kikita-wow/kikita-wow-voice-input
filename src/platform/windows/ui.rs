@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
+use std::sync::mpsc::SyncSender;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -31,6 +32,7 @@ const WM_BALLOON: u32 = WM_APP + 3;
 
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static BALLOONS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static MANAGED_NOTIFICATIONS: Mutex<Option<SyncSender<String>>> = Mutex::new(None);
 static TASKBAR_CREATED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 
 struct Agent {
@@ -48,12 +50,23 @@ fn window() -> HWND {
 
 /// Уведомление у часов.
 pub fn notify(text: &str) {
-    BALLOONS.lock().unwrap().push(text.to_string());
+    if let Some(tx) = MANAGED_NOTIFICATIONS.lock().unwrap().as_ref() {
+        let _ = tx.try_send(text.to_string());
+        return;
+    }
     if !window().is_invalid() {
+        let mut balloons = BALLOONS.lock().unwrap();
+        if balloons.len() < 64 {
+            balloons.push(text.to_string());
+        }
         unsafe {
             let _ = PostMessageW(Some(window()), WM_BALLOON, WPARAM(0), LPARAM(0));
         }
     }
+}
+
+pub(crate) fn managed_notifications(tx: Option<SyncSender<String>>) {
+    *MANAGED_NOTIFICATIONS.lock().unwrap() = tx;
 }
 
 /// Фоновый режим: живёт в значке у часов и ждёт игру.
