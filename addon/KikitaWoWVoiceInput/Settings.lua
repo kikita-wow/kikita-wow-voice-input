@@ -213,7 +213,10 @@ function KV.SettingsChanged()
 end
 function KV.OpenSettings()
     if not window then build() end
-    if window:IsShown() then window:Raise(); return end
+    if window:IsShown() then
+        if UI.FocusDialog then UI.FocusDialog(window) else window:Raise() end
+        return
+    end
     syncControls()
     window.status:SetText("")
     if dirty then window.banner:Show() else window.banner:Hide() end
@@ -226,15 +229,14 @@ if UI.RegisterView then
         return KikitaWoWVoiceDB
     end, function()
         if not window or not window:IsShown() then return nil end
-        local point, _, relative, x, y = window:GetPoint()
-        return { tab = tab, point = point, relative = relative, x = x, y = y,
-            scroll = window.scroll and window.scroll.scroll:GetVerticalScroll() or 0 }
+        local view = UI.CaptureDialog and UI.CaptureDialog(window)
+        if not view then return nil end
+        view.tab = tab
+        view.scroll = window.scroll and window.scroll.scroll:GetVerticalScroll() or 0
+        return view
     end, function(view)
         KV.OpenSettings()
-        if view.point and view.relative then
-            window:ClearAllPoints()
-            window:SetPoint(view.point, UIParent, view.relative, view.x or 0, view.y or 0)
-        end
+        if UI.RestoreDialog then UI.RestoreDialog(window, view) end
         if pages[view.tab] then showTab(view.tab) end
         if window.scroll then window.scroll.scroll:SetVerticalScroll(view.scroll or 0); window.scroll:SyncScroll() end
     end)

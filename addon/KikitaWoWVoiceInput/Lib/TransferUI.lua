@@ -50,7 +50,10 @@ function UI.OpenTransferWindow(importing,onlyId)
             f.Status("Настройки импортированы.\n"..batch.summary,false)
             local needsReload=false
             for _,plan in ipairs(batch.plans) do if plan.requiresReload then needsReload=true end end
-            if needsReload then f.reload:Show() else f.reload:Hide() end
+            if needsReload then
+                f.Status("Настройки импортированы. Перезагрузите UI для передачи настроек программе.\n"..batch.summary,false)
+                f.reload:Show()
+            else f.reload:Hide() end
         end})
         local reload=UI.Button(f,{label="Перезагрузить UI",width=160,onClick=function()
             local ok,reason=UI.Reload()

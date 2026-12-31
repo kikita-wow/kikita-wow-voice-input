@@ -2,11 +2,13 @@
 if KikitaUI and KikitaUI.apiVersion==1 and (KikitaUI.revision or 1)>=2 then return end
 
 do
+local wasFallback=KikitaUI and KikitaUI.hasMedia==false
 KikitaUI = KikitaUI or {}
 KikitaUI.apiVersion=1
 KikitaUI.revision=2
 local UI = KikitaUI
 UI.hasMedia=false
+UI.wasFallback=wasFallback
 
 function UI.Frame(kind, name, parent, template)
     local frame=CreateFrame(kind or "Frame", name, parent, template)
@@ -44,6 +46,7 @@ end
 --  Состояние и токены тем
 -- =============================================================================
 local State = { theme="blizzard", density="normal" }
+if UI.wasFallback then State.theme="dark";UI.wasFallback=nil end
 
 local SIZE = {
     sm = 28,
@@ -132,7 +135,7 @@ local PALETTES = {
 
 
 local function IsNative()
-    return true
+    return not UI.hasMedia or State.theme == "blizzard"
 end
 
 local function Pal()
@@ -400,17 +403,18 @@ end
 function UI.Button(parent,opts)
     opts=opts or {}
     local h=opts.height or UI.CtrlH(opts.size)
-    local btn=UI.Frame("Button",nil,parent,"UIPanelButtonTemplate")
+    local btn=UI.Frame("Button",nil,parent)
     btn:SetSize(opts.width or (opts.iconOnly and h or 120),h)
     local nativeTextures={}
-    for _,region in ipairs({btn:GetRegions()}) do
-        if region:GetObjectType()=="Texture" then nativeTextures[#nativeTextures+1]=region end
-    end
-    local label=btn:GetFontString()
-    if not label then
-        label=btn:CreateFontString(nil,"OVERLAY","GameFontHighlightSmall")
-        btn:SetFontString(label)
-    end
+    for i=1,3 do nativeTextures[i]=btn:CreateTexture(nil,"BACKGROUND") end
+    nativeTextures[1]:SetPoint("TOPLEFT");nativeTextures[1]:SetPoint("BOTTOMLEFT");nativeTextures[1]:SetWidth(12)
+    nativeTextures[2]:SetPoint("TOPLEFT",nativeTextures[1],"TOPRIGHT");nativeTextures[2]:SetPoint("BOTTOMRIGHT",nativeTextures[3],"BOTTOMLEFT")
+    nativeTextures[3]:SetPoint("TOPRIGHT");nativeTextures[3]:SetPoint("BOTTOMRIGHT");nativeTextures[3]:SetWidth(12)
+    nativeTextures[1]:SetTexCoord(0,0.25,0,1)
+    nativeTextures[2]:SetTexCoord(0.25,0.75,0,1)
+    nativeTextures[3]:SetTexCoord(0.75,1,0,1)
+    local label=btn:CreateFontString(nil,"OVERLAY","GameFontHighlightSmall")
+    label:SetPoint("CENTER");btn:SetFontString(label)
     btn:SetText(opts.label or "")
     local icon
     if opts.iconTex then
@@ -422,7 +426,12 @@ function UI.Button(parent,opts)
     local hover,pressed=false,false
     local function paint()
         local p=UI.Pal()
-        for _,t in ipairs(nativeTextures) do if UI.IsNative() then t:Show() else t:Hide() end end
+        for _,t in ipairs(nativeTextures) do
+            if UI.IsNative() then
+                local state=not btn:IsEnabled() and "Disabled" or pressed and "Down" or "Up"
+                t:SetTexture("Interface\\Buttons\\UI-Panel-Button-"..state);t:Show()
+            else t:Hide() end
+        end
         if UI.IsNative() then
             UI.BoxVisible(btn,false)
             label:SetTextColor(1,0.82,0,1)
@@ -450,6 +459,8 @@ function UI.Button(parent,opts)
     btn:HookScript("OnLeave",function() hover=false;pressed=false;paint() end)
     btn:HookScript("OnMouseDown",function() pressed=true;paint() end)
     btn:HookScript("OnMouseUp",function() pressed=false;paint() end)
+    btn:HookScript("OnEnable",paint)
+    btn:HookScript("OnDisable",paint)
     btn:SetScript("OnClick",function(self,mouse)
         UI.CloseAllMenus()
         if opts.onClick then opts.onClick(self,mouse) end
@@ -697,8 +708,13 @@ function UI.TextArea(parent,width,minHeight,maxHeight,text,onChange)
         local lines=1
         for _ in raw:gmatch("\n") do lines=lines+1 end
         box:SetHeight(math.max(minHeight,math.min(maxHeight,lines*15+18)))
-        scroll:SetContent(eb)
+        eb:SetWidth(width-22)
+        scroll.scroll:UpdateScrollChildRect()
         scroll:SyncScroll()
+        if scroll.track:IsShown() then
+            eb:SetWidth(width-33)
+            scroll.scroll:UpdateScrollChildRect()
+        end
     end
     UI.OnTheme(box,function()
         local p=UI.Pal()
@@ -724,9 +740,10 @@ function UI.TextArea(parent,width,minHeight,maxHeight,text,onChange)
         elseif -y+h>cur+(sf:GetHeight() or 0) then sf:SetVerticalScroll(-y+h-(sf:GetHeight() or 0)) end
     end)
     box.editBox=eb;box.scroll=scroll
+    box:EnableMouse(true)
     box:SetScript("OnMouseDown",function() eb:SetFocus() end)
     box:HookScript("OnHide",function() eb:ClearFocus() end)
-    resize()
+    scroll:SetContent(eb);resize()
     return box
 end
 UI.UI_Input=UI.Input
@@ -1017,29 +1034,41 @@ do
 local UI=KikitaUI
 
 -- Dialogs share one Escape entry so only the front window is dismissed.
-local dialogs={}
-local escape
-local internalHide=false
+local dialogs=UI._dialogs or {}
+UI._dialogs=dialogs
+local escape=UI._escape
 local function updateEscape()
     if not escape then return end
     if #dialogs>0 then escape:Show()
-    elseif escape:IsShown() then internalHide=true;escape:Hide();internalHide=false end
+    elseif escape:IsShown() then UI._internalHide=true;escape:Hide();UI._internalHide=false end
 end
 local function removeDialog(f)
     for i=#dialogs,1,-1 do if dialogs[i]==f then table.remove(dialogs,i) end end
 end
+local function setDialogLevel(dialog,level)
+    local children={}
+    local function collect(frame)
+        children[#children+1]={frame,frame:GetFrameLevel()}
+        for _,child in ipairs({frame:GetChildren()}) do collect(child) end
+    end
+    collect(dialog)
+    local delta=level-children[1][2]
+    for _,item in ipairs(children) do item[1]:SetFrameLevel(math.max(0,item[2]+delta)) end
+end
 function UI.FocusDialog(f)
     if not f or not f:IsShown() then return end
+    if dialogs[#dialogs]==f then return end
     removeDialog(f);dialogs[#dialogs+1]=f
-    for i,d in ipairs(dialogs) do d:SetFrameLevel(20+(i-1)*30) end
+    for i,d in ipairs(dialogs) do setDialogLevel(d,20+(i-1)*40) end
     updateEscape()
 end
 local function ensureEscape()
     if escape then return end
     escape=UI.Frame("Frame","KikitaWoWEscapeFrame",UIParent)
+    UI._escape=escape
     escape:Hide()
     escape:SetScript("OnHide",function()
-        if internalHide then return end
+        if UI._internalHide then return end
         if UI.State.activePopover then UI.CloseAllMenus()
         elseif UI.cancelCapture then UI.cancelCapture()
         elseif dialogs[#dialogs] then dialogs[#dialogs]:Hide() end
@@ -1062,7 +1091,6 @@ function UI.Dialog(name,title,width,height,subtitle)
     f:HookScript("OnShow",function(self) UI.FocusDialog(self) end)
     f:HookScript("OnHide",function(self)
         removeDialog(self);UI.CloseAllMenus();updateEscape()
-        if dialogs[#dialogs] then dialogs[#dialogs]:Raise() end
     end)
     local heading=UI.Label(f,title,16,nil,"GameFontNormalLarge")
     heading:SetPoint("TOPLEFT",16,-16)
@@ -1102,7 +1130,10 @@ function UI.CaptureDialog(f)
     local x,y=f:GetCenter()
     local px,py=UIParent:GetCenter()
     if not x or not y or not px or not py then return nil end
-    return {x=x-px,y=y-py}
+    local scale=f:GetEffectiveScale()/UIParent:GetEffectiveScale()
+    local order=0
+    for i,d in ipairs(dialogs) do if d==f then order=i;break end end
+    return {x=x-px/scale,y=y-py/scale,order=order}
 end
 function UI.RestoreDialog(f,state)
     if not f or type(state)~="table" or type(state.x)~="number" or type(state.y)~="number" then return end
@@ -1110,36 +1141,54 @@ function UI.RestoreDialog(f,state)
 end
 
 -- The store belongs to the registering addon. View state is never exported.
-local views={}
-local reloading=false
+local views=UI._views or {}
+UI._views=views
+if not UI._sessionEvents then
 local events=UI.Frame("Frame")
+UI._sessionEvents=events
 events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:RegisterEvent("PLAYER_LOGOUT")
 events:SetScript("OnEvent",function(_,event)
+    if event=="PLAYER_LOGOUT" and UI._reloading then return end
+    local stores={}
+    local pending={}
     for _,view in pairs(views) do
         local store=view.store()
         if type(store)=="table" then
-            local saved=store.__kikitaView
-            if event=="PLAYER_ENTERING_WORLD" then
+            if stores[store]==nil then
+                stores[store]=store.__kikitaView or false
                 store.__kikitaView=nil
-                if type(saved)=="table" and saved.version==1 then view.restore(saved.state) end
-            elseif event=="PLAYER_LOGOUT" and not reloading then store.__kikitaView=nil end
+            end
+            local saved=stores[store]
+            if event=="PLAYER_ENTERING_WORLD" then
+                if type(saved)=="table" and saved.version==1 and saved.states and saved.states[view.id] then
+                    pending[#pending+1]={view=view,state=saved.states[view.id]}
+                end
+            end
         end
     end
+    table.sort(pending,function(a,b) return (a.state.order or 0)<(b.state.order or 0) end)
+    for _,item in ipairs(pending) do item.view.restore(item.state) end
 end)
+end
 function UI.RegisterView(id,getStore,capture,restore)
-    views[id]={store=getStore,capture=capture,restore=restore}
+    views[id]={id=id,store=getStore,capture=capture,restore=restore}
 end
 function UI.Reload()
     if InCombatLockdown() then return nil,"Перезагрузка недоступна в бою" end
+    local stores={}
     for _,view in pairs(views) do
         local store=view.store()
         if type(store)=="table" then
+            stores[store]=stores[store] or {}
             local state=view.capture()
-            store.__kikitaView=state and {version=1,state=state} or nil
+            if state then stores[store][view.id]=state end
         end
     end
-    reloading=true
+    for store,states in pairs(stores) do
+        store.__kikitaView=next(states) and {version=1,states=states} or nil
+    end
+    UI._reloading=true
     ReloadUI()
     return true
 end
