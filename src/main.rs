@@ -50,10 +50,10 @@ fn dev(args: &[&str]) -> i32 {
                     .chunks_exact(4)
                     .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
                     .collect();
-                speech::Recognizer::load()?.transcribe(&pcm, lang, &speech::Words::parse(words))
+                speech::Recognizer::load(lang)?.transcribe(&pcm, lang, &speech::Words::parse(words))
             }),
         // Все записи папки по очереди: без подсказок и с ними.
-        ["eval", dir, words] => speech::Recognizer::load().and_then(|r| {
+        ["eval", dir, words] => speech::Recognizer::load("ru").and_then(|r| {
             let mut files: Vec<_> = std::fs::read_dir(dir)
                 .map_err(|e| e.to_string())?
                 .flatten()

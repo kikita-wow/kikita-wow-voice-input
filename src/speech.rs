@@ -1,137 +1,60 @@
-//! Модель распознавания: загрузка с GitHub и сама расшифровка.
+//! Распознавание речи. Какие файлы нужны языку, знает models.
 
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
-use sha2::{Digest, Sha256};
+use crate::config::{Config, home};
+use crate::{Res, models};
 
-use crate::config::home;
-use crate::{Res, log, net};
-
-const URL: &str =
-    "https://github.com/kikita13/kikita-wow-voice/releases/download/v0.1.1/model-en-ru-uk.zip";
-const ZIP_SHA256: &str = "d7d0a547895ea906c5d097cf2652017e4bff333a86b8d5abd2668c080be5d5d9";
-/// Имя, размер и сумма каждого файла в архиве.
-const FILES: [(&str, u64, &str); 2] = [
-    (
-        "en-ru-uk.tzf",
-        38_257_705,
-        "78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69",
-    ),
-    (
-        "silero_vad.onnx",
-        2_204_103,
-        "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
-    ),
-];
 pub const RATE: u32 = 16_000;
 /// Сила подсказок. Подобрана на быстрой шумной речи: при 1.3 (как в tinyasr) редкие слова ещё
 /// теряются, при 4.5 модель вставляет их вместо других форм слова.
-const HINTS_RU: &str = include_str!("words_ru.txt");
-const FIXES_RU: &str = include_str!("fixes_ru.txt");
 const HINT_SCORE: f32 = 2.5;
-static MODEL_INSTALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Встроенные словари: язык, подсказки, замены.
+const DICTIONARIES: &[(&str, &str, &str)] = &[(
+    "ru",
+    include_str!("words_ru.txt"),
+    include_str!("fixes_ru.txt"),
+)];
 
-fn dir() -> PathBuf {
-    home().join("model")
+/// Набор выбранного в настройках языка; быстрая проверка по размеру.
+pub fn model_ready() -> bool {
+    let lang = Config::load().lang;
+    models::set_for(&lang).is_ok_and(|set| models::ready_dir(set, false).is_some())
 }
 
-/// Быстрая проверка по размеру; суммы сверяются один раз, при загрузке.
-pub fn model_ready() -> bool {
-    FILES
-        .iter()
-        .all(|(name, size, _)| std::fs::metadata(dir().join(name)).is_ok_and(|m| m.len() == *size))
+/// То же с проверкой сумм, для явной установки встроенного модуля.
+pub fn model_verified() -> bool {
+    let lang = Config::load().lang;
+    models::set_for(&lang).is_ok_and(|set| models::ready_dir(set, true).is_some())
 }
 
 pub fn download_model(progress: &dyn Fn(u64, u64)) -> Res<()> {
-    let _install = MODEL_INSTALL.lock().unwrap();
-    if model_ready() {
-        return Ok(());
-    }
-    fetch_model(progress)
-}
-
-/// Проверка ресурсов для явной установки встроенного модуля.
-pub fn model_verified() -> bool {
-    use std::io::Read;
-    FILES.iter().all(|(name, size, sha)| {
-        let Ok(mut file) = std::fs::File::open(dir().join(name)) else {
-            return false;
-        };
-        if !file.metadata().is_ok_and(|m| m.len() == *size) {
-            return false;
-        }
-        let mut hash = Sha256::new();
-        let mut buf = [0u8; 65536];
-        loop {
-            match file.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => hash.update(&buf[..n]),
-                Err(_) => return false,
-            }
-        }
-        net::hex(&hash.finalize()) == *sha
-    })
+    models::ensure(
+        &Config::load().lang,
+        false,
+        &AtomicBool::new(false),
+        progress,
+    )
+    .map(|_| ())
 }
 
 /// Вызывается только по явному действию пользователя в менеджере.
 pub fn install_model(progress: &dyn Fn(u64, u64)) -> Res<()> {
-    let _install = MODEL_INSTALL.lock().unwrap();
-    if model_verified() {
-        return Ok(());
-    }
-    fetch_model(progress)?;
-    if model_verified() {
-        Ok(())
-    } else {
-        Err("Проверка модели Voice не пройдена".into())
-    }
+    // Журнал и настройки лежат там же, где модели.
+    std::fs::create_dir_all(home()).map_err(|e| e.to_string())?;
+    models::ensure(
+        &Config::load().lang,
+        true,
+        &AtomicBool::new(false),
+        progress,
+    )
+    .map(|_| ())
 }
 
-fn fetch_model(progress: &dyn Fn(u64, u64)) -> Res<()> {
-    let zip = home().join(format!("model-{}.zip.part", std::process::id()));
-    let result = net::download(URL, &zip, Some(ZIP_SHA256), progress).and_then(|_| unpack(&zip));
-    let _ = std::fs::remove_file(&zip);
-    result
+pub struct Recognizer {
+    models: tinyasr::Models,
+    set: String,
 }
-
-fn unpack(zip: &Path) -> Res<()> {
-    let file = std::fs::File::open(zip).map_err(|e| e.to_string())?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
-    for (name, _, sha) in FILES {
-        let mut from = archive
-            .by_name(name)
-            .map_err(|e| format!("архив модели: {name}: {e}"))?;
-        let tmp = dir().join(format!("{name}.{}.part", std::process::id()));
-        let result = (|| {
-            let mut to = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-            let mut hash = Sha256::new();
-            let mut buf = vec![0; 1 << 16];
-            loop {
-                let n = from.read(&mut buf).map_err(|e| e.to_string())?;
-                if n == 0 {
-                    break;
-                }
-                hash.update(&buf[..n]);
-                to.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-            }
-            drop(to);
-            if net::hex(&hash.finalize()) != sha {
-                return Err(format!("файл модели {name} повреждён"));
-            }
-            std::fs::rename(&tmp, dir().join(name)).map_err(|e| e.to_string())
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        result?;
-    }
-    log("модель на месте");
-    Ok(())
-}
-
-pub struct Recognizer(tinyasr::Models);
 
 /// Отдельный поток декодирует поступающий звук. Финальный текст по-прежнему
 /// рассчитывается полным проходом после остановки записи.
@@ -154,7 +77,7 @@ impl Live {
         let thread = std::thread::spawn(move || {
             // Индикатор появляется сразу, ещё до первого фрагмента речи.
             let preview = overlay.then(|| crate::platform::preview(pid));
-            let mut session = tinyasr::Session::new(&model.0, &lang, Default::default())?;
+            let mut session = tinyasr::Session::new(&model.models, &lang, Default::default())?;
             let hints = Words::for_lang(&words, &lang);
             let phrases: Vec<&str> = hints.hints.iter().map(String::as_str).collect();
             session.set_context_phrases(&phrases, HINT_SCORE);
@@ -243,17 +166,36 @@ impl Drop for Live {
 }
 
 impl Recognizer {
-    pub fn load() -> Res<Recognizer> {
-        let mut m = tinyasr::Models::load_file(dir().join(FILES[0].0), dir().join(FILES[1].0))?;
+    /// Открывает уже скачанный набор языка.
+    pub fn load(lang: &str) -> Res<Recognizer> {
+        let set = models::set_for(lang)?;
+        let dir = models::ready_dir(set, false).ok_or(
+            "Модель для выбранного языка не установлена. Установите или восстановите Voice в программе Kikita WoW",
+        )?;
+        let (asr, vad) = set.engine_files(&dir)?;
+        let mut m = tinyasr::Models::load_file(asr, vad)?;
         // Половина ядер, но не больше четырёх: рядом работает игра.
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
         m.set_threads((cores / 2).clamp(1, 4));
-        Ok(Recognizer(m))
+        Ok(Recognizer {
+            models: m,
+            set: set.key(),
+        })
+    }
+
+    /// Загружен именно этот набор.
+    pub fn is_set(&self, key: &str) -> bool {
+        self.set == key
+    }
+
+    /// Загруженный набор умеет распознавать этот язык.
+    pub fn speaks(&self, lang: &str) -> bool {
+        models::speaks(&self.models.langs(), lang)
     }
 
     /// Моно 16 кГц -> текст. Пустая строка, если речи нет.
     pub fn transcribe(&self, pcm: &[f32], lang: &str, words: &Words) -> Res<String> {
-        let mut t = tinyasr::Transcription::new(&self.0, lang, tinyasr::DEFAULT_BEAM)?;
+        let mut t = tinyasr::Transcription::new(&self.models, lang, tinyasr::DEFAULT_BEAM)?;
         let hints: Vec<&str> = words.hints.iter().map(String::as_str).collect();
         t.set_context_phrases(&hints, HINT_SCORE);
         t.push(pcm);
@@ -283,12 +225,12 @@ impl Words {
     /// Слова игрока вместе со встроенным словарём. Слова игрока главнее.
     pub fn for_lang(own: &str, lang: &str) -> Words {
         let mut words = Words::parse(own);
-        if lang != "ru" {
+        let Some((_, hints, fixes)) = DICTIONARIES.iter().find(|d| d.0 == lang) else {
             return words;
-        }
-        let hints = Words::parse(&without_comments(HINTS_RU));
+        };
+        let hints = Words::parse(&without_comments(hints));
         // Замены в подсказки не идут: их правая часть там уже есть.
-        let fixes = Words::parse(&without_comments(FIXES_RU));
+        let fixes = Words::parse(&without_comments(fixes));
         words.hints.extend(hints.hints);
         words.fixes.extend(hints.fixes);
         words.fixes.extend(fixes.fixes);

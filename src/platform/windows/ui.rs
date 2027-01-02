@@ -23,7 +23,7 @@ use windows::core::{HRESULT, HSTRING, PCWSTR, w};
 use super::{input, is_elevated, microphones, setup, wide};
 use crate::app::{self, Command, Shared};
 use crate::config::{Config, home};
-use crate::{Res, game, log, net};
+use crate::{Res, game, log, models, net};
 
 pub const TITLE: PCWSTR = w!("Kikita WoW Voice Input");
 const CLASS: PCWSTR = w!("KikitaWoWVoiceAgent");
@@ -207,7 +207,6 @@ const ID_EXIT: usize = 7;
 const ID_AUTOSTART: usize = 8;
 const ID_LANG: usize = 100;
 const ID_MIC: usize = 200;
-const LANGS: [(&str, &str); 3] = [("ru", "Русский"), ("en", "English"), ("uk", "Українська")];
 
 fn menu(hwnd: HWND) {
     let Some((cfg, commands)) =
@@ -241,7 +240,8 @@ fn menu(hwnd: HWND) {
         for (i, m) in mics.iter().enumerate() {
             add(mic_menu, ID_MIC + 1 + i, &m.name, m.id == c.mic, true);
         }
-        for (i, (code, name)) in LANGS.iter().enumerate() {
+        let langs = models::languages();
+        for (i, (code, name)) in langs.iter().enumerate() {
             add(lang_menu, ID_LANG + i, name, *code == c.lang, true);
         }
         add(
@@ -330,8 +330,10 @@ fn menu(hwnd: HWND) {
             }
         }
         ID_EXIT => exit(hwnd),
-        id if (ID_LANG..ID_LANG + LANGS.len()).contains(&id) => {
-            app::change(&cfg, &commands, |c| c.lang = LANGS[id - ID_LANG].0.into());
+        id if (ID_LANG..ID_LANG + models::languages().len()).contains(&id) => {
+            app::change(&cfg, &commands, |c| {
+                c.lang = models::languages()[id - ID_LANG].0.into()
+            });
         }
         id if (ID_MIC..=ID_MIC + mics.len()).contains(&id) => {
             let mic = if id == ID_MIC {

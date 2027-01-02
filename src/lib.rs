@@ -7,6 +7,8 @@ pub mod app;
 pub mod config;
 pub mod game;
 pub mod install_tx;
+mod loader;
+pub mod models;
 pub mod net;
 pub mod platform;
 pub mod protocol;

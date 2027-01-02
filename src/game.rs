@@ -9,7 +9,27 @@ use crate::platform::{self, Microphone};
 use crate::{Res, log};
 
 const ADDON: &str = "KikitaWoWVoiceInput";
-const FILES: [(&str, &str); 10] = [
+const FILES: [(&str, &str); 15] = [
+    (
+        "Lib/Locale.lua",
+        include_str!("../addon/KikitaWoWVoiceInput/Lib/Locale.lua"),
+    ),
+    (
+        "Lib/Locale-enUS.lua",
+        include_str!("../addon/KikitaWoWVoiceInput/Lib/Locale-enUS.lua"),
+    ),
+    (
+        "Lib/Locale-ruRU.lua",
+        include_str!("../addon/KikitaWoWVoiceInput/Lib/Locale-ruRU.lua"),
+    ),
+    (
+        "Locales/enUS.lua",
+        include_str!("../addon/KikitaWoWVoiceInput/Locales/enUS.lua"),
+    ),
+    (
+        "Locales/ruRU.lua",
+        include_str!("../addon/KikitaWoWVoiceInput/Locales/ruRU.lua"),
+    ),
     (
         "KikitaWoWVoiceInput.toc",
         include_str!("../addon/KikitaWoWVoiceInput/KikitaWoWVoiceInput.toc"),
@@ -72,6 +92,25 @@ pub fn is_client(dir: &Path) -> bool {
         .map(|e| e.path())
         .filter(|p| has_ext(p, "exe"))
         .any(|p| is_client_exe(&p))
+}
+
+/// Языки клиента ("ruRU"): папки в Data с таким именем.
+pub fn client_locales(dir: &Path) -> Vec<String> {
+    let mut found: Vec<String> = std::fs::read_dir(dir.join("Data"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let b = name.as_bytes();
+            let code = b.len() == 4
+                && b[..2].iter().all(u8::is_ascii_lowercase)
+                && b[2..].iter().all(u8::is_ascii_uppercase);
+            (code && e.path().is_dir()).then_some(name)
+        })
+        .collect();
+    found.sort();
+    found
 }
 
 /// exe самой игры, а не лаунчера рядом с ней.
@@ -405,6 +444,22 @@ fn unquote(s: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn every_toc_file_is_installed() {
+        let toc = FILES[FILES
+            .iter()
+            .position(|(name, _)| name.ends_with(".toc"))
+            .unwrap()]
+        .1;
+        for line in toc.lines().filter(|line| line.ends_with(".lua")) {
+            let name = line.replace('\\', "/");
+            assert!(
+                name == "State.lua" || FILES.iter().any(|(file, _)| *file == name),
+                "{name}"
+            );
+        }
+    }
+
     const SAVED: &str = "\r\nKikitaWoWVoiceDB = {\r\n\t[\"autoSend\"] = false,\r\n\t[\"stamp\"] = 1700000000,\r\n\t[\"key\"] = \"BUTTON4\",\r\n\t[\"mic\"] = \"{0.0.1.00000000}.{ab\\\\c}\",\r\n\t[\"sounds\"] = true,\r\n\t[\"lang\"] = \"uk\",\r\n\t[\"words\"] = \"рдд, голди шоны = галдишоны\",\r\n}\r\n";
 
     #[test]
@@ -417,6 +472,17 @@ mod tests {
         assert_eq!(c.mic, "{0.0.1.00000000}.{ab\\c}");
         assert_eq!(c.words, "рдд, голди шоны = галдишоны");
         assert_eq!(c.stamp, 1_700_000_000);
+    }
+
+    #[test]
+    fn client_language_is_read_from_data() {
+        let dir = std::env::temp_dir().join(format!("kwv-locale-{}", std::process::id()));
+        for name in ["ruRU", "enUS", "Cache", "abcd"] {
+            std::fs::create_dir_all(dir.join("Data").join(name)).unwrap();
+        }
+        assert_eq!(client_locales(&dir), ["enUS", "ruRU"]);
+        assert!(client_locales(&dir.join("нет")).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

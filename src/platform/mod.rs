@@ -37,8 +37,8 @@ compile_error!("Пока поддерживается только Windows: до
 
 // Файлы и процессы.
 pub use current::{
-    data_dir, file_version, game_hints, init_thread, is_elevated, local_time, redirected,
-    running_game, search_roots,
+    data_dir, file_version, game_hints, init_thread, is_elevated, local_time, process_elevated,
+    redirected, running_game, search_roots, system_language,
 };
 // Звук.
 pub use current::{Recorder, microphones, play};

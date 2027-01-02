@@ -6,7 +6,6 @@ use std::process::Command;
 use std::time::Duration;
 
 use windows::Win32::Foundation::{CloseHandle, HWND};
-use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
@@ -79,7 +78,7 @@ pub fn install_managed(dir: &Path) -> i32 {
             .collect();
         let mut cfg = Config::load();
         if cfg.stamp == 0 {
-            cfg.lang = default_lang(&[dir.to_path_buf()]).into();
+            cfg.guess_lang(&[dir.to_path_buf()]);
             cfg.stamp = now();
         }
         let installed = (|| -> Res<()> {
@@ -185,7 +184,7 @@ pub fn run_installer() -> i32 {
     }
 
     if cfg.stamp == 0 {
-        cfg.lang = default_lang(&games).into();
+        cfg.guess_lang(&games);
         cfg.stamp = now();
     }
     let result = with_progress("Устанавливаю", |p| {
@@ -240,16 +239,6 @@ fn install(
     p.step("Запускаю");
     start_agent()?;
     Ok(warnings)
-}
-
-/// Русский и украинский узнаём по системе и по языку клиента.
-fn default_lang(games: &[PathBuf]) -> &'static str {
-    match unsafe { GetUserDefaultUILanguage() } & 0x3FF {
-        0x22 => "uk",
-        0x19 | 0x23 | 0x3F => "ru",
-        _ if games.iter().any(|g| g.join("Data").join("ruRU").is_dir()) => "ru",
-        _ => "en",
-    }
 }
 
 fn copy_self() -> Res<()> {

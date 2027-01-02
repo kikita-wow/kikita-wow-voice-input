@@ -31,6 +31,8 @@ pub const WM_REHOOK: u32 = WM_APP + 2;
 thread_local! {
     static HOOKS: Cell<(HHOOK, HHOOK)> = Cell::default();
     static HELD: Cell<u32> = const { Cell::new(0) };
+    /// Последнее нажатие или автоповтор удерживаемой клавиши.
+    static PRESSED: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 pub fn init(owner: HWND, handler: impl Fn(Option<String>) + Send + Sync + 'static) {
@@ -215,9 +217,17 @@ pub fn rehook() {
             want(is_mouse, mouse, WH_MOUSE_LL, Some(mouse_proc)),
         ));
     }
-    if HELD.replace(0) != 0 {
+    let idle = PRESSED.get().map_or(Duration::MAX, |t| t.elapsed());
+    if HELD.get() != 0 && lost(&keys, HELD.get(), idle) {
+        HELD.set(0);
         emit(None);
     }
+}
+
+/// Клавиша больше не наша либо её отпускание не дошло (например, при блокировке экрана).
+/// Иначе её нельзя забывать: автоповтор всё ещё нажатой открыл бы микрофон снова.
+fn lost(keys: &[(u32, String)], held: u32, idle: Duration) -> bool {
+    idle > Duration::from_secs(3) || !keys.iter().any(|(code, _)| *code & 0xFFFF == held)
 }
 
 /// Вызывается в потоке, установившем перехватчики.
@@ -271,7 +281,9 @@ fn test_input(vk: u32) -> bool {
 /// true: клавиша наша, дальше не пускаем.
 fn key_event(vk: u32, down: bool) -> bool {
     if HELD.get() == vk {
-        if !down {
+        if down {
+            PRESSED.set(Some(Instant::now()));
+        } else {
             HELD.set(0);
             emit(None);
         }
@@ -286,6 +298,7 @@ fn key_event(vk: u32, down: bool) -> bool {
     let code = vk | modifiers();
     if let Some((_, route)) = keys.iter().find(|(key, _)| *key == code) {
         HELD.set(vk);
+        PRESSED.set(Some(Instant::now()));
         emit(Some(route.clone()));
         return true;
     }
@@ -441,6 +454,16 @@ fn send(events: &[INPUT]) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_key_survives_a_repeated_setup() {
+        let keys = [(CTRL | 0x56, String::new())];
+        let now = Duration::ZERO;
+        assert!(!lost(&keys, 0x56, now));
+        assert!(lost(&keys, 0x57, now));
+        assert!(lost(&[], 0x56, now));
+        assert!(lost(&keys, 0x56, Duration::from_secs(4)));
+    }
 
     #[test]
     fn wow_key_names() {

@@ -30,7 +30,13 @@ for(const theme of ['native-fallback','blizzard','dark','light']) {
   for(const name of modules)run(fs.readFileSync(path.join(ui,'KikitaWoWUI',name+'.lua'),'utf8'));
   run('KikitaUI.State.theme='+JSON.stringify(theme));
  }
- for(const name of ['Core','SettingsData','Channels','Indicator','Settings'])run(fs.readFileSync(path.join(addon,name+'.lua'),'utf8'));
+ // Files in TOC order with the addon's private table; the UI copy is chosen above.
+ run('NS={}');
+ for(const line of fs.readFileSync(path.join(addon,'KikitaWoWVoiceInput.toc'),'utf8').split(/\r?\n/)) {
+  if(!/\.lua$/.test(line)||line==='State.lua'||/^Lib\\(UI|Json|SettingsIO|TransferUI)\.lua$/.test(line))continue;
+  lua.lua_pushstring(L,to_luastring(fs.readFileSync(path.join(addon,...line.split('\\')),'utf8')));lua.lua_setglobal(L,to_luastring('SOURCE'));
+  run("assert((loadstring or load)(SOURCE))('KikitaWoWVoiceInput',NS)");
+ }
  run(`
  KikitaWoWVoice.LoadSettings()
  KikitaWoWVoice.OpenSettings()

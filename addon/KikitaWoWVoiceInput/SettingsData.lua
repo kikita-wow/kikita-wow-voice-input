@@ -1,6 +1,29 @@
 local KV = KikitaWoWVoice
+local _, ns = ...
+local L = ns.L
+-- Коды совпадают с src/models.json, это сверяет тест. Названия на самих языках; č шрифт
+-- меню игры не показывает, поэтому чешский и словацкий записаны без неё.
+KV.Languages = {
+    { "en", "English" },
+    { "ru", "Русский" },
+    { "uk", "Українська" },
+    { "es", "Español" },
+    { "it", "Italiano" },
+    { "pt", "Português" },
+    { "pl", "Polski" },
+    { "cs", "Cestina" },
+    { "sk", "Slovencina" },
+}
+local function supported(code)
+    for _, language in ipairs(KV.Languages) do
+        if language[1] == code then return true end
+    end
+    return false
+end
+-- Пока программа не передала свой выбор, берётся язык клиента, иначе английский.
+local client = GetLocale and GetLocale():sub(1, 2)
 local defaults = {
-    key = "ALT-CTRL-V", mic = "", lang = "ru", words = "",
+    key = "ALT-CTRL-V", mic = "", lang = supported(client) and client or "en", words = "",
     autoSend = true, sounds = true, overlay = true, mode = "hold",
     bindings = "", whisperTarget = "",
 }
@@ -39,9 +62,9 @@ end
 
 function KV.Greet()
     if KV.ProgramRunning() then
-        KV.Print("При загрузке интерфейса найдены данные Voice. Настройки: /kiv")
+        KV.Print(L("greet.found"))
     else
-        KV.Print("Настройки: /kiv. Для записи запустите Voice в Kikita WoW или в отдельной программе.")
+        KV.Print(L("greet.missing"))
     end
 end
 
@@ -64,22 +87,25 @@ function KV.ExportSettings()
 end
 
 function KV.PrepareImport(data, schema)
-    if schema ~= 1 and schema ~= 2 then return nil, "Неподдерживаемая схема Voice: " .. tostring(schema) end
-    if type(data) ~= "table" then return nil, "Voice: ожидается объект настроек" end
+    if schema ~= 1 and schema ~= 2 then return nil, L("import.schema", tostring(schema)) end
+    if type(data) ~= "table" then return nil, L("import.object") end
     local normalized = {}
     KV.CopySettings(defaults, normalized)
     for _, field in ipairs(fields) do
         if field ~= "mic" and data[field] ~= nil and (schema == 2 or field == "key" or field == "lang" or field == "words" or field == "autoSend" or field == "sounds") then
-            if type(data[field]) ~= type(defaults[field]) then return nil, "Voice: неверный тип " .. field end
+            if type(data[field]) ~= type(defaults[field]) then return nil, L("import.type", field) end
             normalized[field] = data[field]
         end
     end
-    if normalized.lang ~= "ru" and normalized.lang ~= "en" and normalized.lang ~= "uk" then return nil, "Voice: неизвестный язык" end
-    if normalized.mode ~= "hold" and normalized.mode ~= "toggle" then return nil, "Voice: неизвестный режим" end
-    if #normalized.words > 1500 or #normalized.key < 1 or #normalized.key > 64 or normalized.key:find("[%z\1-\31]") then
-        return nil, "Voice: неверные слова или клавиша"
+    -- Уже выбранный язык из более новой программы остаётся допустимым.
+    if not supported(normalized.lang) and normalized.lang ~= current.lang then
+        return nil, L("import.language", normalized.lang)
     end
-    if #normalized.whisperTarget > 96 or normalized.whisperTarget:find("[%z\1-\31]") then return nil, "Voice: неверный адресат" end
+    if normalized.mode ~= "hold" and normalized.mode ~= "toggle" then return nil, L("import.mode") end
+    if #normalized.words > 1500 or #normalized.key < 1 or #normalized.key > 64 or normalized.key:find("[%z\1-\31]") then
+        return nil, L("import.values")
+    end
+    if #normalized.whisperTarget > 96 or normalized.whisperTarget:find("[%z\1-\31]") then return nil, L("import.target") end
     if KV.ValidateBindings then
         local ok, err = KV.ValidateBindings(normalized.bindings)
         if not ok then return nil, err end
@@ -87,7 +113,7 @@ function KV.PrepareImport(data, schema)
     normalized.mic = current.mic
     local old = KikitaWoWVoiceDB
     return {
-        summary = "Voice: клавиши, каналы, язык и параметры записи. Микрофон этого ПК сохраняется.",
+        summary = L("import.summary"),
         requiresReload = true,
         apply = function() KV.SaveSettings(normalized, false); return true end,
         rollback = function() KikitaWoWVoiceDB = old; KV.LoadSettings(); return true end,

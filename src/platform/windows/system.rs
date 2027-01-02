@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Com::*;
@@ -31,6 +32,14 @@ thread_local! {
 pub fn init_thread() {
     // Initialize once per worker and balance the successful call at thread exit.
     COM_THREAD.with(|_| {});
+}
+
+/// Язык интерфейса системы в виде "ru-RU".
+pub fn system_language() -> String {
+    let mut name = [0u16; 85];
+    let id = unsafe { GetUserDefaultUILanguage() };
+    let len = unsafe { LCIDToLocaleName(u32::from(id), Some(&mut name), 0) };
+    String::from_utf16_lossy(&name[..(len.max(1) - 1) as usize])
 }
 
 pub fn local_time() -> String {
@@ -209,6 +218,11 @@ fn elevated(process: HANDLE) -> Option<bool> {
         .ok()?;
         Some(info.TokenIsElevated != 0)
     }
+}
+
+/// Повышены ли права чужого процесса; не открылся — считаем, что да.
+pub fn process_elevated(pid: u32) -> bool {
+    exe_of(pid).is_none_or(|(process, _)| elevated(process.0).unwrap_or(true))
 }
 
 pub fn is_elevated() -> bool {

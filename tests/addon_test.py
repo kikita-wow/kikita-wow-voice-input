@@ -113,8 +113,14 @@ for path in root.rglob("*.lua"):
     result = lua.eval(b"function(s) local f,e=loadstring(s); return f~=nil,e end")(path.read_bytes())
     assert result[0], (path, result[1])
 
-for name in ("Core.lua", "SettingsData.lua", "Channels.lua", "Indicator.lua", "Settings.lua"):
-    lua.execute((root / name).read_bytes())
+lua.execute(b'locale="ruRU"; function GetLocale() return locale end; NS={}')
+run = lua.eval(b"function(code) assert(loadstring(code))('KikitaWoWVoiceInput', NS) end")
+toc = (root / "KikitaWoWVoiceInput.toc").read_text(encoding="utf-8").splitlines()
+assert not any("/" in line for line in toc if line.endswith(".lua"))
+for line in toc:
+    # UI, перенос настроек и State.lua здесь подменены заглушками.
+    if line.startswith(("Lib\\Locale", "Locales\\")) or line in ("Core.lua", "SettingsData.lua", "Channels.lua", "Indicator.lua", "Settings.lua"):
+        run((root / line.replace("\\", "/")).read_bytes())
 lua.execute(r'''
 KikitaWoWVoice_State={written=now,stamp=5,key="BUTTON4",mic="local",lang="uk",words="test",autoSend=false,sounds=true}
 event("ADDON_LOADED","KikitaWoWVoiceInput")
@@ -145,6 +151,11 @@ assert(decoded.SAY=="CTRL-=" and decoded.GUILD=="SHIFT-;" and decoded.YELL=="CTR
 assert(not K.ValidateBindings("SAY=CTRL-%xx"))
 assert(not K.ValidateBindings("SAY=F8;GUILD=F8"))
 assert(not K.ValidateBindings("BAD=F8"))
+assert(not K.PrepareImport({lang="xx"},2))
+K.Settings.lang="xx"
+assert(K.ExportSettings().lang=="xx" and K.PrepareImport({lang="xx"},2))
+K.Settings.lang="uk"
+assert(K.PrepareImport({lang="pl"},2))
 local old=K.ExportSettings()
 assert(old.mic==nil)
 local p=assert(K.PrepareImport({key="F9",lang="en",autoSend=true},1))
@@ -183,4 +194,32 @@ assert lua.eval(b'sent[1][2]') == b"GUILD"
 lua.execute(b"sent={}; guild=false")
 dictate(4, "GUILD\nНе отправлять")
 assert lua.eval(b"sent[1]") is None
+# Части длинного сообщения: не больше 250 байт и только целые буквы любого языка.
+split = lua.eval(b"function(t,n) local p=KikitaWoWVoice.Split(t,n); return table.concat(p,'\\n') end")
+for word in ("Příliš", "żółć", "coração", "Привіт"):
+    for text in (word * 120, " ".join([word] * 120)):
+        parts = split(text.encode(), 250).split(b"\n")
+        assert all(len(p) <= 250 and p.decode() for p in parts)
+        assert b"".join(parts).replace(b" ", b"") == text.replace(" ", "").encode()
+
+# Язык до первой связи с программой берётся у клиента, неподдержанный заменяет английский.
+for locale, want in ((b"ruRU", b"ru"), (b"esMX", b"es"), (b"deDE", b"en"), (b"enGB", b"en")):
+    lua.globals().locale = locale
+    lua.execute(b"function GetLocale() return locale end")
+    run((root / "SettingsData.lua").read_bytes())
+    assert lua.eval(b"KikitaWoWVoice.Defaults.lang") == want
+# Сообщения программы: метка причины переводится, старый текст показывается как есть.
+notice = lua.eval(b"function(t) return KikitaWoWVoice.Notice(t) end")
+tagged = "Микрофон молчит: подробности|Hkv:silent|h|h".encode()
+for locale, want in ((b"ruRU", "Микрофон молчит: подробности"), (b"enUS", "Microphone is silent. Pick another in /kiv."),
+                     (b"deDE", "Microphone is silent. Pick another in /kiv.")):
+    lua.globals().locale = locale
+    assert notice(tagged).decode() == want
+    assert notice("Старая программа".encode()).decode() == "Старая программа"
+    assert notice("Новая причина|Hkv:future|h|h".encode()).decode() == "Новая причина"
 print("Voice Lua 5.1: OK")
+
+# Локали: ruRU, enUS, deDE.
+check = lua51.LuaRuntime()
+check.globals().arg = check.table_from([str(Path(__file__).resolve().parents[1])])
+check.execute((Path(__file__).resolve().parent / "locale.lua").read_text(encoding="utf-8"))

@@ -13,6 +13,38 @@ pub enum Kind {
     RouteInsert = 5,
 }
 
+/// Причина сообщения игроку. Аддон переводит её по коду (`notice.<код>` в Locales).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reason {
+    Mic,
+    Silent,
+    Loading,
+    Model,
+    Speech,
+    Fallback,
+}
+
+impl Reason {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Mic => "mic",
+            Self::Silent => "silent",
+            Self::Loading => "loading",
+            Self::Model => "model",
+            Self::Speech => "speech",
+            Self::Fallback => "fallback",
+        }
+    }
+}
+
+/// Кадр сообщения: готовый текст и невидимая в игре метка причины. Старый аддон
+/// показывает только текст.
+pub fn notice(reason: Reason, text: &str) -> String {
+    let tag = format!("|Hkv:{}|h|h", reason.code());
+    let body = clip(text, MAX_BYTES - tag.len());
+    frame(Kind::Notice, &format!("{body}{tag}"))
+}
+
 /// Только буквы A-P: их не портит ни кодировка, ни раскладка, а строчные буквы
 /// от удерживаемых игроком клавиш (WASD) аддон отбрасывает.
 pub fn frame(kind: Kind, text: &str) -> String {
@@ -58,6 +90,21 @@ fn clip(text: &str, max: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_reason_is_translated() {
+        use Reason::*;
+        for text in [
+            include_str!("../addon/KikitaWoWVoiceInput/Locales/enUS.lua"),
+            include_str!("../addon/KikitaWoWVoiceInput/Locales/ruRU.lua"),
+        ] {
+            for reason in [Mic, Silent, Loading, Model, Speech, Fallback] {
+                let key = format!("[\"notice.{}\"]", reason.code());
+                assert!(text.contains(&key), "{key}");
+            }
+        }
+        assert!(notice(Mic, &"щ".repeat(5000)).len() <= (MAX_BYTES + 3) * 2 + 2);
+    }
 
     #[test]
     fn frame_is_plain_uppercase_ascii() {

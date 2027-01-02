@@ -1,7 +1,8 @@
 //! Загрузка файлов и проверка новой версии.
 
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -68,6 +69,134 @@ pub fn download(
             Err("Скачанный файл повреждён, попробуйте ещё раз".into())
         }
         _ => Ok(()),
+    }
+}
+
+/// Предел одного запроса: замолчавший сервер не держит загрузку вечно.
+const ATTEMPT: Duration = Duration::from_secs(120);
+
+/// Загрузка файла известного размера с докачкой. Недокачанный `to` остаётся на диске и
+/// продолжается при следующем вызове, испорченный удаляется.
+pub fn fetch(
+    url: &str,
+    to: &Path,
+    size: u64,
+    sha256: &str,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(u64),
+) -> Res<()> {
+    let held = || std::fs::metadata(to).map_or(0, |m| m.len());
+    loop {
+        let before = held();
+        match attempt(url, to, size, sha256, cancel, progress) {
+            // Пока данные прибывают, медленная или рвущаяся связь не повод сдаваться.
+            Err(_) if held() > before && !cancel.load(Ordering::Acquire) => {}
+            result => return result,
+        }
+    }
+}
+
+fn attempt(
+    url: &str,
+    to: &Path,
+    size: u64,
+    sha256: &str,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(u64),
+) -> Res<()> {
+    let fail = |e: &dyn std::fmt::Display| format!("Не удалось скачать файл: {e}");
+    let damaged = || {
+        let _ = std::fs::remove_file(to);
+        Err("Скачанный файл повреждён, попробуйте ещё раз".to_string())
+    };
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(to)
+        .map_err(|e| disk(&e))?;
+    let mut have = file.metadata().map_err(|e| disk(&e))?.len();
+    if have > size {
+        drop(file);
+        return damaged();
+    }
+    if have < size {
+        let mut request = agent().get(url);
+        if have > 0 {
+            request = request.header("Range", format!("bytes={have}-"));
+        }
+        let mut response = request
+            .config()
+            .timeout_recv_body(Some(ATTEMPT))
+            .build()
+            .call()
+            .map_err(|e| {
+                // Сервер не знает такого места в файле: начинаем заново.
+                if matches!(e, ureq::Error::StatusCode(416)) {
+                    let _ = file.set_len(0);
+                }
+                fail(&e)
+            })?;
+        let continues = response.status() == 206
+            && response
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.starts_with(&format!("bytes {have}-")));
+        if !continues {
+            have = 0;
+            file.set_len(0).map_err(|e| disk(&e))?;
+        }
+        file.seek(SeekFrom::Start(have)).map_err(|e| disk(&e))?;
+        let mut reader = response.body_mut().as_reader();
+        let mut buf = vec![0; 1 << 16];
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                return Err("Загрузка отменена".into());
+            }
+            let n = reader.read(&mut buf).map_err(|e| fail(&e))?;
+            if n == 0 {
+                break;
+            }
+            have += n as u64;
+            if have > size {
+                drop(file);
+                return damaged();
+            }
+            file.write_all(&buf[..n]).map_err(|e| disk(&e))?;
+            progress(have);
+        }
+        if have < size {
+            return Err(fail(&"связь прервалась"));
+        }
+    }
+    progress(have);
+    drop(file);
+    if hash_file(to)? != sha256 {
+        return damaged();
+    }
+    Ok(())
+}
+
+/// Причина ошибки диска словами для игрока.
+pub fn disk(e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::StorageFull {
+        "На диске не хватает места для модели речи".into()
+    } else {
+        format!("Не удалось записать файл модели: {e}")
+    }
+}
+
+pub fn hash_file(path: &Path) -> Res<String> {
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0; 1 << 16];
+    loop {
+        match file.read(&mut buf).map_err(|e| e.to_string())? {
+            0 => return Ok(hex(&hash.finalize())),
+            n => hash.update(&buf[..n]),
+        }
     }
 }
 

@@ -13,7 +13,11 @@
 --      Байты: вид, текст в UTF-8, контрольная сумма (2 байта).
 -- Enter программа не нажимает никогда: без аддона в чат ничего не уйдёт.
 
+local _, ns = ...
+local L = ns.L
 local ADDON = "KikitaWoWVoice"
+-- На этом языке программа пишет свои сообщения.
+local PROGRAM_LOCALE = "ruRU"
 local TRIGGER_KEY = "ALT-CTRL-SHIFT-F11"
 local MARKER = "#KV#"
 local KIND_SEND, KIND_INSERT, KIND_NOTICE, KIND_ROUTE_SEND, KIND_ROUTE_INSERT = 1, 2, 3, 4, 5
@@ -26,6 +30,22 @@ KikitaWoWVoice = KV
 
 function KV.Print(text)
 	DEFAULT_CHAT_FRAME:AddMessage("|cFF7FBFFFKikita WoW Voice Input|r: " .. text)
+end
+
+-- Сообщение программы: готовый русский текст, в новых версиях с невидимой меткой
+-- причины |Hkv:код|h|h в конце (старый аддон показывает только текст).
+-- Прочим клиентам показываем перевод по коду, без известного кода - как есть.
+function KV.Notice(text)
+	local body, code = text:match("^(.-)|Hkv:([%w_]+)|h|h$")
+	if not code then
+		return text
+	end
+	local key = "notice." .. code
+	local translated = L(key)
+	if GetLocale() == PROGRAM_LOCALE or translated == key then
+		return body
+	end
+	return translated
 end
 
 -- ---------------------------------------------------------------- кадр
@@ -113,7 +133,7 @@ local function sendNow(text, to)
 	if to.route and KV.ResolveChannel then
 		local resolved, reason = KV.ResolveChannel(to.route)
 		if not resolved then
-			KV.Print(reason or "Канал недоступен. Сообщение не отправлено.")
+			KV.Print(reason or L("channel.unavailable"))
 			return
 		end
 		to = resolved
@@ -206,7 +226,7 @@ local function finish(kind, text)
 		local to, reason
 		if KV.ResolveChannel then to, reason = KV.ResolveChannel(route) end
 		if not to then
-			KV.Print(reason or "Канал недоступен. Сообщение не отправлено.")
+			KV.Print(reason or L("channel.unavailable"))
 			restore()
 			return
 		end
@@ -244,7 +264,7 @@ local function finish(kind, text)
 	else
 		restore()
 		if text then
-			UIErrorsFrame:AddMessage(text, 1, 0.3, 0.3, 1, 5)
+			UIErrorsFrame:AddMessage(KV.Notice(text), 1, 0.3, 0.3, 1, 5)
 		end
 	end
 end
@@ -281,7 +301,7 @@ local function onUpdate(_, elapsed)
 		if kind then
 			finish(kind, text)
 		elseif kind == false then
-			finish(KIND_NOTICE, "Голосовой ввод: текст повреждён, повторите")
+			finish(KIND_NOTICE, L("msg.damaged"))
 		elseif elapsedActive > TIMEOUT then
 			finish(KIND_NOTICE)
 		end

@@ -1,6 +1,6 @@
 # Kikita WoW Voice Input
 
-Голосовой ввод в чат WoW 3.3.5a. Речь распознаётся на компьютере. Поддерживаются русский, английский и украинский языки. Windows 10/11 x64, версия 0.4.0 Beta. [Релизы Voice](https://github.com/kikita-wow/kikita-wow-voice-input/releases) · [Общая программа Kikita WoW](https://github.com/kikita-wow/kikita-wow-addon-manager/releases).
+Голосовой ввод в чат WoW 3.3.5a. Речь распознаётся на компьютере. Поддерживаются русский, английский и украинский языки. Windows 10/11 x64, версия 0.4.1 Beta. [Релизы Voice](https://github.com/kikita-wow/kikita-wow-voice-input/releases) · [Общая программа Kikita WoW](https://github.com/kikita-wow/kikita-wow-addon-manager/releases).
 
 ## Через Kikita WoW
 

@@ -50,7 +50,7 @@ pub fn microphones() -> Res<Vec<Microphone>> {
 /// Идущая запись: моно, 16 кГц.
 pub struct Recorder {
     stop: Arc<AtomicBool>,
-    thread: JoinHandle<Res<Vec<f32>>>,
+    thread: Option<JoinHandle<Res<Vec<f32>>>>,
     samples: Arc<Mutex<Vec<f32>>>,
 }
 
@@ -80,7 +80,7 @@ impl Recorder {
             .unwrap_or_else(|_| Err("Микрофон не записывает".into()))?;
         Ok(Recorder {
             stop,
-            thread,
+            thread: Some(thread),
             samples,
         })
     }
@@ -89,11 +89,19 @@ impl Recorder {
         self.samples.clone()
     }
 
-    pub fn finish(self) -> Res<Vec<f32>> {
+    pub fn finish(mut self) -> Res<Vec<f32>> {
         self.stop.store(true, Ordering::Relaxed);
         self.thread
-            .join()
-            .unwrap_or_else(|_| Err("Запись прервана".into()))
+            .take()
+            .and_then(|t| t.join().ok())
+            .unwrap_or_else(|| Err("Запись прервана".into()))
+    }
+}
+
+/// Брошенная запись (в том числе при панике) не оставляет микрофон открытым.
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
     }
 }
 

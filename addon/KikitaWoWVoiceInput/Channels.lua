@@ -1,10 +1,9 @@
 local KV = KikitaWoWVoice
-local labels = {
-    CURRENT = "Текущий чат", SAY = "Сказать", YELL = "Крик", WHISPER = "Шёпот",
-    PARTY = "Группа", RAID = "Рейд", RAID_WARNING = "Объявление рейду",
-    GUILD = "Гильдия", OFFICER = "Офицеры", BATTLEGROUND = "Поле боя",
-}
+local _, ns = ...
+local L = ns.L
 local order = { "CURRENT", "SAY", "YELL", "WHISPER", "PARTY", "RAID", "RAID_WARNING", "GUILD", "OFFICER", "BATTLEGROUND" }
+local known = {}
+for _, route in ipairs(order) do known[route] = true end
 
 local function hex(s)
     return (s:gsub(".", function(c) return ("%02X"):format(c:byte()) end))
@@ -19,10 +18,10 @@ local function decodeKey(key)
     return (key:gsub("%%3B", ";"):gsub("%%3D", "="):gsub("%%25", "%%"))
 end
 local function validRoute(route)
-    return labels[route] ~= nil or (route:match("^C[0-9A-F]+$") and (#route - 1) % 2 == 0 and #route <= 257)
+    return known[route] or (route:match("^C[0-9A-F]+$") and (#route - 1) % 2 == 0 and #route <= 257)
 end
 function KV.ValidateBindings(value)
-    if type(value) ~= "string" or #value > 4096 then return nil, "Voice: неверные привязки" end
+    if type(value) ~= "string" or #value > 4096 then return nil, L("bind.invalid") end
     if value == "" or value == "-" then return true end
     local routes, keys = {}, {}
     for entry in (value .. ";"):gmatch("([^;]*);") do
@@ -31,7 +30,7 @@ function KV.ValidateBindings(value)
         if not route or not validRoute(route) or #key > 64 or key:find("[%z\1-\31]")
             or encoded and encoded:gsub("%%25", ""):gsub("%%3B", ""):gsub("%%3D", ""):find("%%")
             or routes[route] or keys[key] then
-            return nil, "Voice: неверная или повторяющаяся привязка"
+            return nil, L("bind.duplicate")
         end
         routes[route], keys[key] = true, true
     end
@@ -86,15 +85,15 @@ local function available(route)
 end
 function KV.ChannelReason(route)
     if available(route) then return nil end
-    return ({ PARTY = "Нет группы", RAID = "Нет рейда", RAID_WARNING = "Нужны права лидера или помощника",
-        GUILD = "Нет гильдии", OFFICER = "Нет гильдии", BATTLEGROUND = "Нет активного поля боя" })[route]
-        or "Канал недоступен"
+    local key = "reason." .. route
+    local text = L(key)
+    return text ~= key and text or L("reason.other")
 end
 function KV.ChannelChoices()
     local out, custom = {}, joined()
     for _, route in ipairs(order) do
         local reason = KV.ChannelReason(route)
-        out[#out + 1] = { value = route, label = labels[route], reason = reason }
+        out[#out + 1] = { value = route, label = L("route." .. route), reason = reason }
     end
     local names = {}
     for route in pairs(custom) do names[#names + 1] = route end
@@ -103,20 +102,20 @@ function KV.ChannelChoices()
     return out
 end
 function KV.RouteLabel(route)
-    if labels[route] then return labels[route] end
+    if known[route] then return L("route." .. route) end
     if validRoute(route or "") then return unhex(route:sub(2)) end
     return tostring(route)
 end
 function KV.ResolveChannel(route)
-    if route == "CURRENT" then return nil, "Текущий чат недоступен для прямой отправки." end
-    if not validRoute(route or "") or not available(route) then return nil, "Канал недоступен. Сообщение не отправлено." end
+    if route == "CURRENT" then return nil, L("channel.current") end
+    if not validRoute(route or "") or not available(route) then return nil, L("channel.unavailable") end
     if route == "WHISPER" then
         local target = KV.Settings.whisperTarget
-        if not target or target == "" then return nil, "Укажите адресата шёпота в /kiv." end
+        if not target or target == "" then return nil, L("channel.noTarget") end
         return { kind = "WHISPER", target = target, route = route }
     end
-    if labels[route] then return { kind = route, route = route } end
+    if known[route] then return { kind = route, route = route } end
     local channel = joined()[route]
-    if not channel then return nil, "Вы больше не состоите в этом канале." end
+    if not channel then return nil, L("channel.notJoined") end
     return { kind = "CHANNEL", target = channel.id, channelName = channel.name, route = route }
 end

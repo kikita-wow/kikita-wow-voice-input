@@ -1,7 +1,8 @@
 local KV, UI = KikitaWoWVoice, KikitaUI
+local _, ns = ...
+local L = ns.L
 local window, pages, rows, tab = nil, {}, {}, "channels"
 local controls, pendingConflict, loading, dirty, saving = {}, nil, false, false, false
-local LANGS = { { "ru", "Русский" }, { "en", "English" }, { "uk", "Українська" } }
 
 local function place(f, p, x, y)
     f:SetPoint("TOPLEFT", p, "TOPLEFT", x, -y)
@@ -27,7 +28,7 @@ local function save(field, value)
     local checked, err = KV.PrepareImport(next, 2)
     -- Импорт сохраняет локальный микрофон отдельно, проверка здесь не меняет настройки.
     if not checked then
-        window.status:SetText(err or "Неверное значение")
+        window.status:SetText(err or L("settings.badValue"))
         return false
     end
     saving = true
@@ -35,7 +36,7 @@ local function save(field, value)
     saving = false
     dirty = true
     window.banner:Show()
-    window.status:SetText("Настройки сохранены в игре")
+    window.status:SetText(L("settings.saved"))
     return true
 end
 local function map()
@@ -48,11 +49,11 @@ local function refresh()
     for route in pairs(bindings) do if not seen[route] then missing[#missing + 1] = route end end
     table.sort(missing)
     for _, route in ipairs(missing) do
-        choices[#choices + 1] = { value = route, label = KV.RouteLabel(route), reason = "Вы покинули канал" }
+        choices[#choices + 1] = { value = route, label = KV.RouteLabel(route), reason = L("channel.left") }
     end
     local count = 0
     for _ in pairs(bindings) do count = count + 1 end
-    window.count:SetText("Назначено: " .. count)
+    window.count:SetText(L("channels.count", count))
     for i, item in ipairs(choices) do
         local row = rows[i]
         if not row then
@@ -68,7 +69,7 @@ local function refresh()
                 if not route then return end
                 for other, assigned in pairs(bindings) do
                     if assigned == key and other ~= route then
-                        window.status:SetText("Клавиша уже назначена: " .. KV.RouteLabel(other))
+                        window.status:SetText(L("key.taken", KV.RouteLabel(other)))
                         row.key:SetValue(bindings[route] or "")
                         return
                     end
@@ -76,7 +77,7 @@ local function refresh()
                 local action = GetBindingAction and GetBindingAction(key) or ""
                 if action ~= "" and pendingConflict ~= route .. ":" .. key .. ":" .. action then
                     pendingConflict = route .. ":" .. key .. ":" .. action
-                    window.status:SetText("Занято: " .. action .. ". Повторите назначение для подтверждения.")
+                    window.status:SetText(L("key.confirm", action))
                     row.key:SetValue(bindings[route] or "")
                     return
                 end
@@ -85,13 +86,13 @@ local function refresh()
                 local encoded = KV.EncodeBindings(bindings)
                 local ok, err = KV.ValidateBindings(encoded)
                 if ok and save("bindings", encoded) then
-                    window.status:SetText(action ~= "" and ("Voice перехватывает: " .. action) or "Клавиша назначена")
+                    window.status:SetText(action ~= "" and L("key.override", action) or L("key.assigned"))
                 else
-                    window.status:SetText(err or "Не удалось назначить клавишу")
+                    window.status:SetText(err or L("key.failed"))
                 end
                 refresh()
             end, 145), f, 290, 3)
-            row.clear = button(f, "Снять", 62, 444, 0, function()
+            row.clear = button(f, L("key.clear"), 62, 444, 0, function()
                 local bindings = map()
                 if row.route then
                     bindings[row.route] = nil
@@ -119,74 +120,84 @@ local function showTab(value)
     if value == "channels" and window.content then refresh() end
 end
 local function microphones()
-    local items, found = { { value = "", label = "По умолчанию в Windows" } }, KV.Settings.mic == ""
+    local items, found = { { value = "", label = L("mic.default") } }, KV.Settings.mic == ""
     for _, mic in ipairs(KikitaWoWVoice_State and KikitaWoWVoice_State.mics or {}) do
         items[#items + 1] = { value = mic.id, label = mic.name }
         found = found or mic.id == KV.Settings.mic
     end
-    if not found then items[#items + 1] = { value = KV.Settings.mic, label = "Сохранённый микрофон" } end
+    if not found then items[#items + 1] = { value = KV.Settings.mic, label = L("mic.saved") } end
+    return items
+end
+-- Неизвестный сохранённый язык остаётся в списке: выбор не стирается.
+local function languages()
+    local items, found = {}, false
+    for _, language in ipairs(KV.Languages) do
+        items[#items + 1] = { value = language[1], label = language[2] }
+        found = found or language[1] == KV.Settings.lang
+    end
+    if not found then items[#items + 1] = { value = KV.Settings.lang, label = KV.Settings.lang } end
     return items
 end
 local function build()
     window = UI.Dialog("KikitaWoWVoiceWindow", "Kikita WoW Voice Input", 600, 530)
     window:Hide()
-    label(window, "Настройки голосового ввода", 20, 38, "GameFontNormal")
+    label(window, L("window.title"), 20, 38, "GameFontNormal")
     window.tabs = place(UI.Segmented(window, {
-        { "channels", "Каналы и клавиши" }, { "recording", "Запись" }, { "speech", "Речь" }
+        { "channels", L("tab.channels") }, { "recording", L("tab.recording") }, { "speech", L("tab.speech") }
     }, tab, showTab, 560), window, 20, 60)
     local p = page()
     pages.channels = p
-    label(p, "Каналы и клавиши", 0, 0, "GameFontNormal")
+    label(p, L("tab.channels"), 0, 0, "GameFontNormal")
     window.count = label(p, "", 390, 0)
-    label(p, "Выберите клавишу для нужного канала.", 0, 20)
+    label(p, L("channels.hint"), 0, 20)
     local scroll = place(UI.Scroll(p, 560, 240), p, 0, 44)
     window.scroll = scroll
     window.content = UI.Frame("Frame", nil, scroll.scroll)
     window.content:SetSize(530, 480)
     scroll:SetContent(window.content)
-    button(p, "Обновить каналы", 145, 0, 290, function() refresh(); scroll:SyncScroll() end)
+    button(p, L("channels.refresh"), 145, 0, 290, function() refresh(); scroll:SyncScroll() end)
     p = page()
     pages.recording = p
-    label(p, "Режим записи", 0, 0, "GameFontNormal")
-    controls.mode = place(UI.Segmented(p, { { "hold", "Удержание" }, { "toggle", "Переключение" } },
+    label(p, L("mode.title"), 0, 0, "GameFontNormal")
+    controls.mode = place(UI.Segmented(p, { { "hold", L("mode.hold") }, { "toggle", L("mode.toggle") } },
         KV.Settings.mode, function(v) save("mode", v) end, 340), p, 0, 20)
-    label(p, "Отпустите клавишу или нажмите её повторно для завершения.", 0, 62)
-    controls.auto = place(UI.Check(p, "Отправлять сообщение после распознавания", KV.Settings.autoSend,
+    label(p, L("mode.hint"), 0, 62)
+    controls.auto = place(UI.Check(p, L("check.autoSend"), KV.Settings.autoSend,
         function(v) save("autoSend", v) end), p, 0, 90)
-    controls.sound = place(UI.Check(p, "Звуки начала и конца записи", KV.Settings.sounds,
+    controls.sound = place(UI.Check(p, L("check.sounds"), KV.Settings.sounds,
         function(v) save("sounds", v) end), p, 0, 120)
-    controls.overlay = place(UI.Check(p, "Показывать живой текст над чатом", KV.Settings.overlay,
+    controls.overlay = place(UI.Check(p, L("check.overlay"), KV.Settings.overlay,
         function(v) save("overlay", v) end), p, 0, 150)
-    label(p, "Адресат шёпота", 0, 191, "GameFontNormal")
+    label(p, L("target.title"), 0, 191, "GameFontNormal")
     controls.target = place(UI.Input(p, 320, KV.Settings.whisperTarget, function(v)
         save("whisperTarget", v)
     end), p, 0, 212)
     controls.target.editBox:SetMaxLetters(96)
-    label(p, "Только для канала «Шёпот». Для другого мира укажите Имя-Мир.", 0, 250)
+    label(p, L("target.hint"), 0, 250)
     p = page()
     pages.speech = p
-    label(p, "Микрофон", 0, 0, "GameFontNormal")
+    label(p, L("speech.mic"), 0, 0, "GameFontNormal")
     controls.mic = place(UI.Dropdown(p, 380, KV.Settings.mic, function(v) save("mic", v) end, microphones()), p, 0, 20)
-    label(p, "Язык речи", 0, 68, "GameFontNormal")
-    controls.lang = place(UI.Segmented(p, LANGS, KV.Settings.lang, function(v) save("lang", v) end, 380), p, 0, 88)
-    label(p, "Словарь подсказок", 0, 139, "GameFontNormal")
+    label(p, L("speech.language"), 0, 68, "GameFontNormal")
+    controls.lang = place(UI.Dropdown(p, 380, KV.Settings.lang, function(v) save("lang", v) end, languages()), p, 0, 88)
+    label(p, L("speech.words"), 0, 139, "GameFontNormal")
     controls.words = place(UI.TextArea(p, 530, 100, 100, KV.Settings.words, function(v)
         save("words", v)
     end), p, 0, 159)
     controls.words.editBox:SetMaxLetters(1500)
-    label(p, "Слова через запятую или с новой строки.", 0, 269)
+    label(p, L("speech.wordsHint"), 0, 269)
     window.status = place(UI.Label(window, "", 12, nil, "GameFontHighlightSmall"), window, 20, 432)
     window.banner = UI.Frame("Frame", nil, window)
     place(window.banner, window, 20, 453)
     window.banner:SetSize(560, 40)
-    label(window.banner, "Для передачи программе перезагрузите интерфейс.", 0, 8)
-    button(window.banner, "Перезагрузить UI", 150, 410, 0, function()
+    label(window.banner, L("banner.reload"), 0, 8)
+    button(window.banner, L("button.reload"), 150, 410, 0, function()
         for _, row in ipairs(rows) do if row.key.CancelCapture then row.key:CancelCapture() end end
         UI.Reload()
     end)
     window.banner:Hide()
-    place(UI.Button(window, { label = "Экспорт", width = 80, onClick = function() KikitaSettingsIO.OpenTransfer(false, "voice-input") end }), window, 20, 479)
-    place(UI.Button(window, { label = "Импорт", width = 80, onClick = function() KikitaSettingsIO.OpenTransfer(true, "voice-input") end }), window, 106, 479)
+    place(UI.Button(window, { label = L("button.export"), width = 80, onClick = function() KikitaSettingsIO.OpenTransfer(false, "voice-input") end }), window, 20, 479)
+    place(UI.Button(window, { label = L("button.import"), width = 80, onClick = function() KikitaSettingsIO.OpenTransfer(true, "voice-input") end }), window, 106, 479)
     window:HookScript("OnHide", function()
         for _, row in ipairs(rows) do if row.key.CancelCapture then row.key:CancelCapture() end end
         pendingConflict = nil
@@ -201,6 +212,7 @@ local function syncControls()
     controls.target:SetText(KV.Settings.whisperTarget)
     controls.mic:SetItems(microphones())
     controls.mic:SetValue(KV.Settings.mic)
+    controls.lang:SetItems(languages())
     controls.lang:SetValue(KV.Settings.lang)
     controls.words.editBox:SetText(KV.Settings.words)
     loading = false
@@ -245,13 +257,13 @@ SLASH_KIKITAWOWVOICE1 = "/kiv"
 SlashCmdList.KIKITAWOWVOICE = KV.OpenSettings
 KikitaAddonsRegistry = KikitaAddonsRegistry or {}
 KikitaAddonsRegistry["voice-input"] = {
-    addon = "KikitaWoWVoiceInput", title = "Kikita WoW Voice Input", description = "Голосовой ввод в чат",
+    addon = "KikitaWoWVoiceInput", title = "Kikita WoW Voice Input", description = L("addon.description"),
     settingsVersion = 2, open = KV.OpenSettings, exportSettings = KV.ExportSettings, prepareImport = KV.PrepareImport,
 }
 local panel = UI.Frame("Frame", "KikitaWoWVoiceOptions", UIParent)
 panel.name = "Kikita WoW Voice Input"
 label(panel, "Kikita WoW Voice Input", 16, 16, "GameFontNormalLarge")
-button(panel, "Открыть настройки", 180, 16, 48, function()
+button(panel, L("button.open"), 180, 16, 48, function()
     InterfaceOptionsFrame:Hide()
     KV.OpenSettings()
 end)

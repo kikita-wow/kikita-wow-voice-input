@@ -27,10 +27,36 @@ impl Runtime {
         if !game::is_installed(&game_dir) {
             return Err("Установите актуальный аддон Voice в выбранную игру".into());
         }
+        let mut config = Config::load_checked()?;
+        if config.stamp == 0 && !crate::config::home().join("config.json").exists() {
+            // Установка модели и запуск должны видеть один и тот же язык.
+            config.guess_lang(std::slice::from_ref(&game_dir));
+            config.save()?;
+        }
         if !speech::model_verified() {
             return Err("Установите или восстановите модель Voice в разделе модулей".into());
         }
-        let config = Arc::new(Mutex::new(Config::load_checked()?));
+        Self::launch(config, Some(game_dir), None)
+    }
+
+    /// Запуск из программы-хоста: игру ищет он, клавиша ставится только на время игры.
+    /// Наличие модели хост проверяет сам; `games` нужны для языка по умолчанию.
+    pub fn start_hosted(games: &[PathBuf], host: app::Host) -> Res<Self> {
+        let mut config = Config::load_checked()?;
+        if config.stamp == 0 && !crate::config::home().join("config.json").exists() {
+            config.guess_lang(games);
+            config.save()?;
+        }
+        Self::launch(config, None, Some(host))
+    }
+
+    /// Набор скачан: повторить загрузку сразу.
+    pub fn models_changed(&self) {
+        let _ = self.commands.send(app::Command::ModelsChanged);
+    }
+
+    fn launch(config: Config, scope: Option<PathBuf>, host: Option<app::Host>) -> Res<Self> {
+        let config = Arc::new(Mutex::new(config));
         let cancelled = Arc::new(AtomicBool::new(false));
         let (commands, rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
@@ -49,7 +75,7 @@ impl Runtime {
         };
         let (notify_tx, notifications) = mpsc::sync_channel(32);
         platform::managed_notifications(Some(notify_tx));
-        let worker = app::spawn_controlled(config.clone(), rx, Some(game_dir), cancelled.clone());
+        let worker = app::spawn_controlled(config.clone(), rx, scope, cancelled.clone(), host);
         Ok(Self {
             config,
             commands,
@@ -156,6 +182,12 @@ fn checked_settings(current: &Config, mut candidate: Config, now: i64) -> Res<Co
     }
     candidate.stamp = now.max(current.stamp.saturating_add(1));
     Ok(candidate)
+}
+
+/// Держит ли Voice уже кто-то: отдельная программа или другой хост.
+/// Вызывать, только пока свой Runtime не запущен.
+pub fn another_instance_running() -> bool {
+    windows_pump::with_exclusive(|| Ok(())).is_err()
 }
 
 /// Сохранение без запущенного Runtime. Самостоятельный Voice не должен писать одновременно.

@@ -17,8 +17,8 @@ pub use setup::{
     run_update,
 };
 pub use system::{
-    data_dir, file_version, game_hints, init_thread, is_elevated, local_time, redirected,
-    running_game, search_roots,
+    data_dir, file_version, game_hints, init_thread, is_elevated, local_time, process_elevated,
+    redirected, running_game, search_roots, system_language,
 };
 pub(crate) use ui::managed_notifications;
 pub use ui::{notify, run_agent};

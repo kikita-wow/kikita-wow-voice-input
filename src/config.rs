@@ -36,7 +36,7 @@ impl Default for Config {
         Config {
             key: "ALT-CTRL-V".into(),
             mic: String::new(),
-            lang: "ru".into(),
+            lang: crate::models::default_lang(&platform::system_language(), &[]).into(),
             words: String::new(),
             auto_send: true,
             sounds: true,
@@ -50,8 +50,23 @@ impl Default for Config {
     }
 }
 
+static HOME: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+
+/// Программа-хост задаёт свою папку данных; `None` возвращает обычную.
+pub fn set_home(dir: Option<PathBuf>) {
+    *HOME
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = dir;
+}
+
 /// Папка данных: exe, модель, настройки, журнал.
 pub fn home() -> PathBuf {
+    let chosen = HOME
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(dir) = chosen.as_ref() {
+        return dir.clone();
+    }
     std::env::var_os("KIKITA_WOW_VOICE_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(platform::data_dir)
@@ -105,6 +120,15 @@ impl Config {
             ));
             Config::default()
         })
+    }
+
+    /// Язык по умолчанию уточняется клиентом, пока игрок ничего не сохранял.
+    pub fn guess_lang(&mut self, games: &[PathBuf]) {
+        let clients: Vec<String> = games
+            .iter()
+            .flat_map(|g| crate::game::client_locales(g))
+            .collect();
+        self.lang = crate::models::default_lang(&platform::system_language(), &clients).into();
     }
 
     pub fn load_checked() -> Res<Config> {
